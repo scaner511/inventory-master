@@ -23,8 +23,8 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.deps import get_current_user, get_or_create_settings, get_tenant_db
-from app.models import Appointment, Product, Prospect, Tenant, User
+from app.deps import get_current_user, get_or_create_settings, get_tenant_db, require_admin
+from app.models import Appointment, CalculatorLink, Product, Prospect, Tenant, User
 from app.routers import reports as reports_router
 
 router = APIRouter(prefix="/api/assistant", tags=["assistant"])
@@ -620,3 +620,347 @@ def assistant_chat(
     else:
         reply = _chat_anthropic(api_key, model, system, messages, tdb, user.tenant_id, user)
     return {"reply": reply, "model": model, "provider": provider}
+
+
+# ===================== ENLACES PÚBLICOS DEL ASISTENTE =====================
+#
+# Misma mecánica que los enlaces de la calculadora: el admin crea un enlace
+# por dispositivo, el primer equipo que lo abre queda "pending" hasta que el
+# administrador lo aprueba. El chat público NO usa sesión: las herramientas
+# se ejecutan con la sesión del tenant y el actor es el creador del enlace.
+
+ASSISTANT_LINK_LIMIT = 200
+
+
+class AssistantLinkCreate(BaseModel):
+    label: str | None = Field(default=None, max_length=120)
+    expires_in_days: int | None = Field(default=None, ge=1, le=3650)
+
+
+class AssistantLinkExpirationUpdate(BaseModel):
+    expires_in_days: int | None = Field(default=None, ge=1, le=3650)
+
+
+class AssistantAccessIn(BaseModel):
+    device_id: str = Field(min_length=8, max_length=128)
+    device_name: str | None = Field(default=None, max_length=200)
+
+
+class AssistantPublicChatIn(BaseModel):
+    device_id: str = Field(min_length=8, max_length=128)
+    messages: list[AssistantMessage] = Field(min_length=1, max_length=40)
+
+
+def _assistant_link_dict(link: CalculatorLink, tenant: Tenant | None = None) -> dict:
+    return {
+        "id": link.id,
+        "token": link.token,
+        "label": link.label,
+        "status": link.status,
+        "device_id": link.device_id,
+        "device_name": link.device_name,
+        "pending_device_id": link.pending_device_id,
+        "pending_device_name": link.pending_device_name,
+        "pending_requested_at": link.pending_requested_at.isoformat() if link.pending_requested_at else None,
+        "created_at": link.created_at.isoformat() if link.created_at else None,
+        "approved_at": link.approved_at.isoformat() if link.approved_at else None,
+        "last_seen_at": link.last_seen_at.isoformat() if link.last_seen_at else None,
+        "expires_at": link.expires_at.isoformat() if link.expires_at else None,
+        "tenant_name": tenant.name if tenant else None,
+    }
+
+
+def _get_assistant_link(db: Session, user: User, link_id: int) -> CalculatorLink:
+    link = db.get(CalculatorLink, link_id)
+    if link is None or link.tenant_id != user.tenant_id or link.kind != "assistant":
+        raise HTTPException(status_code=404, detail="Enlace no encontrado")
+    return link
+
+
+def _assistant_links_used(db: Session, tenant_id: int) -> int:
+    return (
+        db.query(CalculatorLink)
+        .filter(
+            CalculatorLink.tenant_id == tenant_id,
+            CalculatorLink.kind == "assistant",
+            CalculatorLink.status != "revoked",
+        )
+        .count()
+    )
+
+
+@router.get("/links")
+def list_assistant_links(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_admin),
+):
+    """Lista los enlaces públicos del asistente del cliente."""
+    links = (
+        db.query(CalculatorLink)
+        .filter(
+            CalculatorLink.tenant_id == user.tenant_id,
+            CalculatorLink.kind == "assistant",
+        )
+        .order_by(CalculatorLink.created_at.desc())
+        .all()
+    )
+    return {
+        "limit": ASSISTANT_LINK_LIMIT,
+        "used": _assistant_links_used(db, user.tenant_id),
+        "links": [_assistant_link_dict(l) for l in links],
+    }
+
+
+@router.post("/links", status_code=201)
+def create_assistant_link(
+    data: AssistantLinkCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_admin),
+):
+    """Crea un enlace público del asistente (dispositivo se aprueba luego)."""
+    used = _assistant_links_used(db, user.tenant_id)
+    if used >= ASSISTANT_LINK_LIMIT:
+        raise HTTPException(status_code=400, detail=f"Límite de {ASSISTANT_LINK_LIMIT} enlaces alcanzado")
+    from app.routers.calculator import _generate_token
+
+    link = CalculatorLink(
+        tenant_id=user.tenant_id,
+        token=_generate_token(db),
+        label=(data.label or "").strip()[:120] or None,
+        kind="assistant",
+        status="available",
+        created_by=user.id,
+        expires_at=(
+            datetime.utcnow() + timedelta(days=int(data.expires_in_days))
+            if data.expires_in_days is not None
+            else None
+        ),
+    )
+    db.add(link)
+    db.commit()
+    db.refresh(link)
+    return _assistant_link_dict(link)
+
+
+@router.post("/links/{link_id}/approve")
+def approve_assistant_device(
+    link_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_admin),
+):
+    link = _get_assistant_link(db, user, link_id)
+    if not link.pending_device_id:
+        raise HTTPException(status_code=400, detail="Este enlace no tiene solicitudes pendientes")
+    if link.status == "revoked":
+        raise HTTPException(status_code=400, detail="El enlace está revocado")
+    link.device_id = link.pending_device_id
+    link.device_name = link.pending_device_name
+    link.status = "active"
+    link.approved_at = datetime.utcnow()
+    link.pending_device_id = None
+    link.pending_device_name = None
+    link.pending_requested_at = None
+    db.commit()
+    return _assistant_link_dict(link)
+
+
+@router.post("/links/{link_id}/reject")
+def reject_assistant_device(
+    link_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_admin),
+):
+    link = _get_assistant_link(db, user, link_id)
+    link.pending_device_id = None
+    link.pending_device_name = None
+    link.pending_requested_at = None
+    if link.status == "pending":
+        link.status = "available"
+    db.commit()
+    return _assistant_link_dict(link)
+
+
+@router.post("/links/{link_id}/reset-device")
+def reset_assistant_device(
+    link_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_admin),
+):
+    link = _get_assistant_link(db, user, link_id)
+    if link.status == "revoked":
+        raise HTTPException(status_code=400, detail="El enlace está revocado")
+    link.device_id = None
+    link.device_name = None
+    link.approved_at = None
+    link.pending_device_id = None
+    link.pending_device_name = None
+    link.pending_requested_at = None
+    link.status = "available"
+    db.commit()
+    return _assistant_link_dict(link)
+
+
+@router.post("/links/{link_id}/revoke")
+def revoke_assistant_link(
+    link_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_admin),
+):
+    link = _get_assistant_link(db, user, link_id)
+    link.status = "revoked"
+    link.device_id = None
+    link.device_name = None
+    link.approved_at = None
+    link.pending_device_id = None
+    link.pending_device_name = None
+    link.pending_requested_at = None
+    db.commit()
+    return _assistant_link_dict(link)
+
+
+@router.delete("/links/{link_id}", status_code=204)
+def delete_assistant_link(
+    link_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_admin),
+):
+    link = _get_assistant_link(db, user, link_id)
+    db.delete(link)
+    db.commit()
+
+
+# ------------------------------ PÚBLICO ------------------------------
+
+public_router = APIRouter(prefix="/api/assistant/public", tags=["assistant-public"])
+
+
+def _assistant_public_link(db: Session, token: str) -> CalculatorLink:
+    link = (
+        db.query(CalculatorLink)
+        .filter(CalculatorLink.token == token, CalculatorLink.kind == "assistant")
+        .first()
+    )
+    if link is None:
+        raise HTTPException(status_code=404, detail="Enlace del asistente no encontrado")
+    return link
+
+
+def _assistant_status_payload(link: CalculatorLink, tenant: Tenant | None, status: str, message: str | None = None, provider=None, model=None) -> dict:
+    return {
+        "status": status,
+        "tenant_name": tenant.name if tenant else None,
+        "label": link.label,
+        "message": message,
+        "provider": provider,
+        "model": model,
+    }
+
+
+def _assistant_link_state(link: CalculatorLink, tenant: Tenant | None):
+    """Validaciones comunes: devuelve (error_payload) o None si el enlace sirve."""
+    if tenant is None or not tenant.is_active:
+        return _assistant_status_payload(link, tenant, "disabled", "El cliente de este enlace está desactivado.")
+    if link.status == "revoked":
+        return _assistant_status_payload(link, tenant, "revoked", "Este enlace fue revocado por el administrador.")
+    if link.expires_at is not None and datetime.utcnow() >= link.expires_at:
+        return _assistant_status_payload(link, tenant, "expired", "Este enlace venció. Pide al administrador uno nuevo.")
+    return None
+
+
+@public_router.post("/{token}/access")
+def assistant_public_access(token: str, data: AssistantAccessIn, db: Session = Depends(get_db)):
+    """Solicita acceso (o consulta el estado) de un dispositivo al enlace."""
+    link = _assistant_public_link(db, token)
+    tenant = db.get(Tenant, link.tenant_id)
+    err = _assistant_link_state(link, tenant)
+    if err:
+        return err
+
+    device_id = data.device_id.strip()
+    device_name = (data.device_name or "").strip() or None
+
+    if link.status == "active":
+        if link.device_id == device_id:
+            link.last_seen_at = datetime.utcnow()
+            db.commit()
+            return _assistant_status_payload(link, tenant, "active")
+        return _assistant_status_payload(link, tenant, "in_use", "Este enlace ya está vinculado a otro dispositivo.")
+
+    if link.pending_device_id:
+        if link.pending_device_id != device_id:
+            return _assistant_status_payload(link, tenant, "in_use", "Otro dispositivo ya solicitó este enlace. Espera la decisión del administrador.")
+        if device_name and link.pending_device_name != device_name:
+            link.pending_device_name = device_name
+        link.last_seen_at = datetime.utcnow()
+        db.commit()
+        return _assistant_status_payload(link, tenant, "pending", "Solicitud enviada. Espera a que el administrador apruebe este dispositivo.")
+
+    link.status = "pending"
+    link.pending_device_id = device_id
+    link.pending_device_name = device_name
+    link.pending_requested_at = datetime.utcnow()
+    link.last_seen_at = datetime.utcnow()
+    db.commit()
+    return _assistant_status_payload(link, tenant, "pending", "Solicitud enviada. Espera a que el administrador apruebe este dispositivo.")
+
+
+@public_router.get("/{token}/status")
+def assistant_public_status(token: str, device_id: str, db: Session = Depends(get_db)):
+    """Sondeo del estado sin reclamar el enlace."""
+    link = _assistant_public_link(db, token)
+    tenant = db.get(Tenant, link.tenant_id)
+    err = _assistant_link_state(link, tenant)
+    if err:
+        return err
+    device_id = device_id.strip()
+    if link.status == "active":
+        if link.device_id == device_id:
+            return _assistant_status_payload(link, tenant, "active")
+        return _assistant_status_payload(link, tenant, "in_use", "Este enlace ya está vinculado a otro dispositivo.")
+    if link.pending_device_id:
+        if link.pending_device_id == device_id:
+            return _assistant_status_payload(link, tenant, "pending", "Solicitud enviada. Espera a que el administrador apruebe este dispositivo.")
+        return _assistant_status_payload(link, tenant, "in_use", "Otro dispositivo ya solicitó este enlace.")
+    return _assistant_status_payload(link, tenant, "available", "Este enlace no tiene un dispositivo autorizado.")
+
+
+@public_router.post("/{token}/chat")
+def assistant_public_chat(token: str, data: AssistantPublicChatIn, db: Session = Depends(get_db)):
+    """Chat del asistente desde un dispositivo autorizado por el enlace."""
+    link = _assistant_public_link(db, token)
+    tenant = db.get(Tenant, link.tenant_id)
+    err = _assistant_link_state(link, tenant)
+    if err:
+        return err
+    if link.status != "active" or link.device_id != data.device_id.strip():
+        raise HTTPException(status_code=403, detail="Este dispositivo no está autorizado en el enlace")
+
+    history = [m.model_dump() for m in data.messages[-MAX_HISTORY:]]
+    if history[-1]["role"] != "user":
+        raise HTTPException(status_code=400, detail="El último mensaje debe ser del usuario")
+    messages = [{"role": m["role"], "content": m["content"]} for m in history]
+
+    from app.database import get_tenant_session
+    import types
+
+    tdb = get_tenant_session(tenant.id)
+    try:
+        provider, api_key, model, company = _tenant_ai(tdb, db, tenant.id)
+        if not api_key:
+            raise HTTPException(status_code=400, detail="El asistente IA no está configurado para este cliente")
+        system = SYSTEM_PROMPT
+        if company:
+            system += f"\n\nEl cliente de este sistema es: {company}."
+        # Actor del enlace público: el usuario que creó el enlace (o anónimo).
+        actor_id = link.created_by
+        actor = db.get(User, actor_id) if actor_id else None
+        user_ctx = actor or types.SimpleNamespace(id=None, role="user", tenant_id=tenant.id)
+        if provider == "openai":
+            reply = _chat_openai(api_key, model, system, messages, tdb, tenant.id, user_ctx)
+        elif provider == "gemini":
+            reply = _chat_gemini(api_key, model, system, messages, tdb, tenant.id, user_ctx)
+        else:
+            reply = _chat_anthropic(api_key, model, system, messages, tdb, tenant.id, user_ctx)
+        return {"reply": reply, "model": model, "provider": provider, "tenant_name": tenant.name}
+    finally:
+        tdb.close()

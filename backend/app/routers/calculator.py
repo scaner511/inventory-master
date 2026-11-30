@@ -67,6 +67,7 @@ def _used_links(db: Session, tenant_id: int) -> int:
         .filter(
             CalculatorLink.tenant_id == tenant_id,
             CalculatorLink.status != "revoked",
+            CalculatorLink.kind == "calculator",
         )
         .scalar()
         or 0
@@ -75,7 +76,7 @@ def _used_links(db: Session, tenant_id: int) -> int:
 
 def _get_link(db: Session, user: User, link_id: int) -> CalculatorLink:
     link = db.get(CalculatorLink, link_id)
-    if link is None or link.tenant_id != user.tenant_id:
+    if link is None or link.tenant_id != user.tenant_id or link.kind != "calculator":
         raise HTTPException(status_code=404, detail="Enlace no encontrado")
     return link
 
@@ -159,7 +160,10 @@ def list_links(db: Session = Depends(get_db), user: User = Depends(require_admin
     tenant = db.get(Tenant, user.tenant_id)
     links = (
         db.query(CalculatorLink)
-        .filter(CalculatorLink.tenant_id == user.tenant_id)
+        .filter(
+            CalculatorLink.tenant_id == user.tenant_id,
+            CalculatorLink.kind == "calculator",
+        )
         .order_by(CalculatorLink.created_at.desc())
         .all()
     )
@@ -417,7 +421,9 @@ def public_access(
     Es idempotente: el mismo dispositivo puede llamarlo cada pocos segundos
     mientras espera la aprobación del administrador.
     """
-    link = db.query(CalculatorLink).filter(CalculatorLink.token == token).first()
+    link = db.query(CalculatorLink).filter(
+        CalculatorLink.token == token, CalculatorLink.kind == "calculator"
+    ).first()
     if link is None:
         raise HTTPException(status_code=404, detail="Enlace de calculadora no encontrado")
 
@@ -503,7 +509,9 @@ def public_status(
     esperar la aprobación o detectar revocaciones/liberaciones sin que un
     equipo desplazado vuelva a solicitar el enlace automáticamente.
     """
-    link = db.query(CalculatorLink).filter(CalculatorLink.token == token).first()
+    link = db.query(CalculatorLink).filter(
+        CalculatorLink.token == token, CalculatorLink.kind == "calculator"
+    ).first()
     if link is None:
         raise HTTPException(status_code=404, detail="Enlace de calculadora no encontrado")
     tenant = db.get(Tenant, link.tenant_id)
@@ -556,7 +564,9 @@ def public_status(
 @public_router.get("/{token}", response_model=CalculatorPublicStatusOut)
 def public_info(token: str, db: Session = Depends(get_db)):
     """Datos básicos del enlace (sin revelar el dispositivo vinculado)."""
-    link = db.query(CalculatorLink).filter(CalculatorLink.token == token).first()
+    link = db.query(CalculatorLink).filter(
+        CalculatorLink.token == token, CalculatorLink.kind == "calculator"
+    ).first()
     if link is None:
         raise HTTPException(status_code=404, detail="Enlace de calculadora no encontrado")
     tenant = db.get(Tenant, link.tenant_id)
@@ -831,7 +841,9 @@ def register_calculator_visit(
 
 def _public_device_link(db: Session, token: str, device_id: str | None) -> tuple[CalculatorLink, Tenant]:
     """Valida token + dispositivo autorizado para los endpoints de visita."""
-    link = db.query(CalculatorLink).filter(CalculatorLink.token == token).first()
+    link = db.query(CalculatorLink).filter(
+        CalculatorLink.token == token, CalculatorLink.kind == "calculator"
+    ).first()
     if link is None:
         raise HTTPException(status_code=404, detail="Enlace de calculadora no encontrado")
     tenant = db.get(Tenant, link.tenant_id)

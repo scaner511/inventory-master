@@ -746,6 +746,84 @@ export async function assistantChat(messages) {
   return data
 }
 
+// ---- Asistente IA: enlaces públicos (misma mecánica que la calculadora) ----
+
+export async function listAssistantLinks() {
+  const { data } = await api.get('/assistant/links')
+  return data
+}
+
+export async function createAssistantLink(payload = {}) {
+  const { data } = await api.post('/assistant/links', payload)
+  return data
+}
+
+export async function approveAssistantLink(id) {
+  const { data } = await api.post(`/assistant/links/${id}/approve`)
+  return data
+}
+
+export async function rejectAssistantLink(id) {
+  const { data } = await api.post(`/assistant/links/${id}/reject`)
+  return data
+}
+
+export async function resetAssistantDevice(id) {
+  const { data } = await api.post(`/assistant/links/${id}/reset-device`)
+  return data
+}
+
+export async function revokeAssistantLink(id) {
+  const { data } = await api.post(`/assistant/links/${id}/revoke`)
+  return data
+}
+
+export async function deleteAssistantLink(id) {
+  await api.delete(`/assistant/links/${id}`)
+}
+
+// Acceso público: fetch directo (sin sesión), igual que la calculadora.
+export async function requestPublicAssistantAccess(token, deviceId, deviceName) {
+  const res = await fetch(`${API_BASE}/assistant/public/${encodeURIComponent(token)}/access`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ device_id: deviceId, device_name: deviceName }),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const message = typeof data?.detail === 'string' ? data.detail : 'No se pudo abrir el enlace'
+    throw new Error(message)
+  }
+  return data
+}
+
+export async function getPublicAssistantStatus(token, deviceId) {
+  const res = await fetch(
+    `${API_BASE}/assistant/public/${encodeURIComponent(token)}/status?device_id=${encodeURIComponent(deviceId)}`,
+    { method: 'GET' },
+  )
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const message = typeof data?.detail === 'string' ? data.detail : 'No se pudo consultar el enlace'
+    throw new Error(message)
+  }
+  return data
+}
+
+export async function publicAssistantChat(token, deviceId, messages) {
+  const res = await fetch(`${API_BASE}/assistant/public/${encodeURIComponent(token)}/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ device_id: deviceId, messages }),
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const message = typeof data?.detail === 'string' ? data.detail : 'El asistente no respondió'
+    throw new Error(message)
+  }
+  return data
+}
+
 export async function updateCalculatorLink(id, payload = {}) {
   const { data } = await api.put(`/calculator/links/${id}`, payload)
   return data

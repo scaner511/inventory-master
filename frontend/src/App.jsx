@@ -21,6 +21,7 @@ import ChangePassword from './pages/ChangePassword.jsx'
 import Calculator from './pages/Calculator.jsx'
 import Assistant from './pages/Assistant.jsx'
 import PublicCalculator from './pages/PublicCalculator.jsx'
+import PublicAssistant from './pages/PublicAssistant.jsx'
 import { useEffect, useState } from 'react'
 import { getLicenseStatus } from './api/index.js'
 import TermsModal from './components/TermsModal.jsx'
@@ -252,6 +253,8 @@ export default function App() {
       <Route path="/captacion/tablet" element={<CapturePublic />} />
       <Route path="/calculator/public" element={<PublicCalculator />} />
       <Route path="/calculator/public/:token" element={<PublicCalculator />} />
+      <Route path="/assistant/public" element={<PublicAssistant />} />
+      <Route path="/assistant/public/:token" element={<PublicAssistant />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   )

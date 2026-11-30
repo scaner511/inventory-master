@@ -208,6 +208,9 @@ class CalculatorLink(Base):
     # Nombre real del vendedor que usa el enlace (se muestra en el Reporte
     # Mensual). Si está vacío se usa ``label`` como identidad del vendedor.
     seller_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    # Para qué es el enlace: 'calculator' (calculadora pública) o
+    # 'assistant' (chat público del Asistente IA).
+    kind: Mapped[str] = mapped_column(String(20), default="calculator")
     status: Mapped[str] = mapped_column(String(20), default="available")
     # Dispositivo ya aprobado y vinculado.
     device_id: Mapped[str | None] = mapped_column(String(128), nullable=True)

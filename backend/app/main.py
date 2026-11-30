@@ -198,6 +198,11 @@ def _migrate_tenant_calculator_link_limit(db: Session) -> None:
                 text("ALTER TABLE calculator_links ADD COLUMN seller_name VARCHAR(120)")
             )
             db.commit()
+        if "kind" not in _table_columns("calculator_links"):
+            db.execute(
+                text("ALTER TABLE calculator_links ADD COLUMN kind VARCHAR(20) DEFAULT 'calculator'")
+            )
+            db.commit()
 
     if _table_columns("users") and "seller_name" not in _table_columns("users"):
         db.execute(text("ALTER TABLE users ADD COLUMN seller_name VARCHAR(120)"))
@@ -1203,6 +1208,7 @@ app.include_router(backup.oauth_router)
 app.include_router(audit.router, dependencies=business_deps)
 app.include_router(ai_router.router, dependencies=business_deps)
 app.include_router(assistant.router, dependencies=business_deps)
+app.include_router(assistant.public_router)
 app.include_router(warehouse_transfers.router, dependencies=business_deps)
 
 
