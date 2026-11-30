@@ -521,9 +521,9 @@ export function CompanyTab() {
             )}
             {aiProvider === 'gemini' && (
               <>
-                <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
-                <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
-                <option value="gemini-2.0-flash">Gemini 2.0 Flash</option>
+                <option value="gemini-3.8-flash">Gemini 3.8 Flash (recomendado)</option>
+                <option value="gemini-3-flash-preview">Gemini 3 Flash</option>
+                <option value="gemini-3.1-pro-preview">Gemini 3.1 Pro</option>
               </>
             )}
           </Select>

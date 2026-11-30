@@ -140,8 +140,12 @@ ASSISTANT_PROVIDERS = ("anthropic", "openai", "gemini")
 DEFAULT_MODELS = {
     "anthropic": "claude-sonnet-4-5-20250929",
     "openai": "gpt-4o-mini",
-    "gemini": "gemini-2.5-flash",
+    "gemini": "gemini-3.8-flash",
 }
+
+# Modelos Gemini 2.x retirados para usuarios nuevos (error 404 de la API).
+# Se redirigen al default actual para no romper configs guardadas.
+_DEPRECATED_GEMINI_PREFIXES = ("gemini-2.",)
 
 
 def _tenant_ai(tdb: Session, db: Session, tenant_id: int) -> tuple[str | None, str, str, str]:
@@ -177,7 +181,10 @@ def _tenant_ai(tdb: Session, db: Session, tenant_id: int) -> tuple[str | None, s
             company = company or (tenant.name or "")
     if not key or provider not in ASSISTANT_PROVIDERS:
         return None, "", "", company
-    return provider, key, model or DEFAULT_MODELS[provider], company
+    model = model or DEFAULT_MODELS[provider]
+    if provider == "gemini" and model.startswith(_DEPRECATED_GEMINI_PREFIXES):
+        model = DEFAULT_MODELS["gemini"]
+    return provider, key, model, company
 
 
 def _anthropic_call(api_key: str, model: str, system: str, messages: list, tools: list) -> dict:
