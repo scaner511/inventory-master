@@ -358,6 +358,7 @@ export function CompanyTab() {
   const [w3, setW3] = useState('Almacén Secundario')
   const [itbisRate, setItbisRate] = useState('18')
   const [currency, setCurrency] = useState('DOP')
+  const [aiProvider, setAiProvider] = useState('anthropic')
   const [aiKey, setAiKey] = useState('')
   const [aiModel, setAiModel] = useState('')
   const [aiKeySet, setAiKeySet] = useState(false)
@@ -376,8 +377,9 @@ export function CompanyTab() {
       setW3(s.warehouse3_name || 'Almacén Secundario')
       setItbisRate(String(s.itbis_rate ?? 18))
       setCurrency(s.currency || 'DOP')
-      setAiModel(s.anthropic_model || '')
-      setAiKeySet(!!s.anthropic_api_key_set)
+      setAiProvider(s.assistant_provider || (s.anthropic_api_key_set ? 'anthropic' : 'anthropic'))
+      setAiModel(s.assistant_model || s.anthropic_model || '')
+      setAiKeySet(!!s.assistant_api_key_set || !!s.anthropic_api_key_set)
       setAiKey('')
       if (s.has_logo) {
         const url = await getLogoUrl()
@@ -401,8 +403,9 @@ export function CompanyTab() {
         warehouse3_name: w3,
         itbis_rate: Number(itbisRate),
         currency,
-        anthropic_model: aiModel || null,
-        ...(aiKey.trim() ? { anthropic_api_key: aiKey.trim() } : {}),
+        assistant_provider: aiProvider,
+        assistant_model: aiModel || null,
+        ...(aiKey.trim() ? { assistant_api_key: aiKey.trim() } : {}),
       })
       toast.success('Configuración guardada')
       loadSettings()
@@ -467,28 +470,62 @@ export function CompanyTab() {
             <option value="MXN">MXN — Peso mexicano ($)</option>
           </Select>
         </Field>
-        <h4 className="pt-2 font-semibold text-slate-200">Asistente IA (Claude)</h4>
+        <h4 className="pt-2 font-semibold text-slate-200">Asistente IA</h4>
+        <Field label="Proveedor" hint="Con qué IA responde el asistente del menú lateral.">
+          <Select value={aiProvider} onChange={(e) => { setAiProvider(e.target.value); setAiModel('') }}>
+            <option value="anthropic">Claude (Anthropic)</option>
+            <option value="openai">ChatGPT (OpenAI)</option>
+            <option value="gemini">Gemini (Google)</option>
+          </Select>
+        </Field>
         <Field
-          label="API key de Anthropic"
+          label={
+            aiProvider === 'openai'
+              ? 'API key de OpenAI'
+              : aiProvider === 'gemini'
+                ? 'API key de Google Gemini'
+                : 'API key de Anthropic'
+          }
           hint={
             aiKeySet
               ? 'Ya hay una clave guardada. Escribe una nueva para reemplazarla o usa "Quitar clave".'
-              : 'Créala en console.anthropic.com → API Keys. El consumo corre por tu cuenta de Anthropic.'
+              : aiProvider === 'openai'
+                ? 'Créala en platform.openai.com → API keys.'
+                : aiProvider === 'gemini'
+                  ? 'Créala en aistudio.google.com/apikey.'
+                  : 'Créala en console.anthropic.com → API Keys.'
           }
         >
           <Input
             type="password"
             value={aiKey}
             onChange={(e) => setAiKey(e.target.value)}
-            placeholder={aiKeySet ? '•••••••• (guardada)' : 'sk-ant-...'}
+            placeholder={aiKeySet ? '•••••••• (guardada)' : aiProvider === 'openai' ? 'sk-...' : aiProvider === 'gemini' ? 'AIza...' : 'sk-ant-...'}
             autoComplete="new-password"
           />
         </Field>
-        <Field label="Modelo" hint="Sonnet 4.5 es el recomendado; Haiku 4.5 es más económico.">
+        <Field label="Modelo" hint="Déjalo vacío para usar el predeterminado del proveedor.">
           <Select value={aiModel} onChange={(e) => setAiModel(e.target.value)}>
-            <option value="">Predeterminado (Claude Sonnet 4.5)</option>
-            <option value="claude-sonnet-4-5-20250929">Claude Sonnet 4.5</option>
-            <option value="claude-haiku-4-5-20251001">Claude Haiku 4.5</option>
+            <option value="">Predeterminado</option>
+            {aiProvider === 'anthropic' && (
+              <>
+                <option value="claude-sonnet-4-5-20250929">Claude Sonnet 4.5</option>
+                <option value="claude-haiku-4-5-20251001">Claude Haiku 4.5</option>
+              </>
+            )}
+            {aiProvider === 'openai' && (
+              <>
+                <option value="gpt-4o-mini">GPT-4o mini</option>
+                <option value="gpt-4o">GPT-4o</option>
+              </>
+            )}
+            {aiProvider === 'gemini' && (
+              <>
+                <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
+                <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
+                <option value="gemini-2.0-flash">Gemini 2.0 Flash</option>
+              </>
+            )}
           </Select>
         </Field>
         {aiKeySet && (
@@ -496,8 +533,8 @@ export function CompanyTab() {
             type="button"
             onClick={async () => {
               try {
-                await updateSettings({ anthropic_api_key: '' })
-                toast.success('Clave de Anthropic eliminada')
+                await updateSettings({ assistant_api_key: '', anthropic_api_key: '', assistant_provider: aiProvider })
+                toast.success('Clave del asistente eliminada')
                 loadSettings()
               } catch { /* interceptor */ }
             }}

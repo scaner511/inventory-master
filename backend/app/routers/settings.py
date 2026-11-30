@@ -28,8 +28,12 @@ class SettingsUpdate(BaseModel):
     itbis_rate: float | None = None
     # Código ISO de la moneda (DOP, USD, EUR, MXN...).
     currency: str | None = None
-    # API key de Anthropic para el Asistente IA. Solo se envía cuando el
-    # usuario escribe una nueva; string vacío la elimina.
+    # Config del Asistente IA (anthropic | openai | gemini). La key solo se
+    # envía cuando el usuario escribe una nueva; string vacío la elimina.
+    assistant_provider: str | None = Field(default=None, max_length=20)
+    assistant_api_key: str | None = Field(default=None, max_length=500)
+    assistant_model: str | None = Field(default=None, max_length=120)
+    # Legacy Anthropic (compatibilidad con la versión anterior).
     anthropic_api_key: str | None = Field(default=None, max_length=500)
     anthropic_model: str | None = Field(default=None, max_length=120)
 
@@ -47,6 +51,9 @@ class SettingsOut(BaseModel):
     warehouse3_name: str
     itbis_rate: float = 18
     currency: str = "DOP"
+    assistant_provider: str | None = None
+    assistant_model: str | None = None
+    assistant_api_key_set: bool = False
     anthropic_model: str | None = None
     anthropic_api_key_set: bool = False
     logo_url: str | None = None
@@ -64,6 +71,13 @@ def get_settings(db: Session = Depends(get_tenant_db), user: User = Depends(get_
         warehouse3_name=setting.warehouse3_name or "Almacén Secundario",
         itbis_rate=float(setting.itbis_rate) if setting.itbis_rate is not None else 18,
         currency=(setting.currency or "DOP").strip().upper() or "DOP",
+        assistant_provider=(setting.assistant_provider or "").strip().lower() or None,
+        assistant_model=(setting.assistant_model or "").strip() or None,
+        assistant_api_key_set=bool(
+            (setting.assistant_api_key or "").strip()
+            or ((setting.assistant_provider or "") in ("", "anthropic")
+                and (setting.anthropic_api_key or "").strip())
+        ),
         anthropic_model=(setting.anthropic_model or "").strip() or None,
         anthropic_api_key_set=bool((setting.anthropic_api_key or "").strip()),
         has_logo=bool(setting.logo_path),
@@ -99,6 +113,13 @@ def update_settings(
         if len(code) != 3 or not code.isalpha():
             raise HTTPException(status_code=400, detail="La moneda debe ser un código ISO de 3 letras (ej. DOP, USD)")
         setting.currency = code
+    if "assistant_provider" in data.model_fields_set:
+        prov = (data.assistant_provider or "").strip().lower()
+        setting.assistant_provider = prov if prov in ("anthropic", "openai", "gemini") else None
+    if "assistant_api_key" in data.model_fields_set:
+        setting.assistant_api_key = (data.assistant_api_key or "").strip()[:500] or None
+    if "assistant_model" in data.model_fields_set:
+        setting.assistant_model = (data.assistant_model or "").strip()[:120] or None
     if "anthropic_api_key" in data.model_fields_set:
         setting.anthropic_api_key = (data.anthropic_api_key or "").strip()[:500] or None
     if "anthropic_model" in data.model_fields_set:
@@ -112,6 +133,13 @@ def update_settings(
         warehouse3_name=setting.warehouse3_name or "Almacén Secundario",
         itbis_rate=float(setting.itbis_rate) if setting.itbis_rate is not None else 18,
         currency=(setting.currency or "DOP").strip().upper() or "DOP",
+        assistant_provider=(setting.assistant_provider or "").strip().lower() or None,
+        assistant_model=(setting.assistant_model or "").strip() or None,
+        assistant_api_key_set=bool(
+            (setting.assistant_api_key or "").strip()
+            or ((setting.assistant_provider or "") in ("", "anthropic")
+                and (setting.anthropic_api_key or "").strip())
+        ),
         anthropic_model=(setting.anthropic_model or "").strip() or None,
         anthropic_api_key_set=bool((setting.anthropic_api_key or "").strip()),
         has_logo=bool(setting.logo_path),

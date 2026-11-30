@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { getAssistantStatus, assistantChat } from '../api/index.js'
 
+const PROVIDER_LABELS = {
+  anthropic: 'Claude',
+  openai: 'ChatGPT',
+  gemini: 'Gemini',
+}
+
 const SUGGESTIONS = [
   '¿Cómo van las ventas de este mes?',
   '¿Qué productos tienen el stock más bajo?',
@@ -66,7 +72,9 @@ export default function Assistant() {
       <div className="mb-3 flex items-center justify-between">
         <div>
           <h1 className="text-xl font-bold text-slate-100">Asistente IA</h1>
-          <p className="text-xs text-slate-500">Claude · {status.model || 'sonnet'}</p>
+          <p className="text-xs text-slate-500">
+            {PROVIDER_LABELS[status.provider] || 'IA'} · {status.model || ''}
+          </p>
         </div>
         {messages.length > 0 && (
           <button

@@ -13,6 +13,7 @@ las llamadas a Anthropic se hacen aquí, por lo que no se expone en
 """
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
 
@@ -135,34 +136,48 @@ reporte ya vienen sin ITBIS para comisión.
 - Si no sabes algo o la herramienta falla, dilo honestamente."""
 
 
-def _tenant_ai(tdb: Session, db: Session, tenant_id: int) -> tuple[str | None, str, str]:
-    """Devuelve (api_key, model, company_name) si el cliente tiene Claude activo.
+ASSISTANT_PROVIDERS = ("anthropic", "openai", "gemini")
+DEFAULT_MODELS = {
+    "anthropic": "claude-sonnet-4-5-20250929",
+    "openai": "gpt-4o-mini",
+    "gemini": "gemini-2.5-flash",
+}
 
-    Prioridad: la API key que el admin del cliente guarda en sus Ajustes
-    (settings.anthropic_api_key). Si no hay, se usa la config del Super Admin
+
+def _tenant_ai(tdb: Session, db: Session, tenant_id: int) -> tuple[str | None, str, str, str]:
+    """Devuelve (provider, api_key, model, company_name) si el asistente está activo.
+
+    Prioridad: la config del admin del cliente en Ajustes (settings.assistant_*).
+    Compatibilidad: los campos legacy anthropic_* y la config del Super Admin
     (tenants.ai_* con provider 'anthropic').
     """
     company = ""
+    provider = ""
+    key = ""
     model = ""
     try:
         st = get_or_create_settings(tdb, tenant_id)
-        key = (st.anthropic_api_key or "").strip()
-        model = (st.anthropic_model or "").strip()
         company = (st.company_name or "").strip()
+        provider = (st.assistant_provider or "").strip().lower()
+        key = (st.assistant_api_key or "").strip()
+        model = (st.assistant_model or "").strip()
+        # Legacy: config Anthropic anterior a los campos genéricos.
+        if not key and provider in ("", "anthropic"):
+            key = (st.anthropic_api_key or "").strip()
+            model = model or (st.anthropic_model or "").strip()
+            provider = provider or ("anthropic" if key else "")
     except Exception:
-        key = ""
+        pass
     if not key:
         tenant = db.get(Tenant, tenant_id)
-        if tenant is None or not tenant.ai_enabled:
-            return None, "", company
-        if (tenant.ai_provider or "").strip().lower() != "anthropic":
-            return None, "", company
-        key = (tenant.ai_api_key or "").strip()
-        model = model or (tenant.ai_model or "").strip()
-        company = company or (tenant.name or "")
-    if not key:
-        return None, "", company
-    return key, model or DEFAULT_MODEL, company
+        if tenant is not None and tenant.ai_enabled and (tenant.ai_provider or "").strip().lower() == "anthropic":
+            key = (tenant.ai_api_key or "").strip()
+            provider = "anthropic"
+            model = model or (tenant.ai_model or "").strip()
+            company = company or (tenant.name or "")
+    if not key or provider not in ASSISTANT_PROVIDERS:
+        return None, "", "", company
+    return provider, key, model or DEFAULT_MODELS[provider], company
 
 
 def _anthropic_call(api_key: str, model: str, system: str, messages: list, tools: list) -> dict:
@@ -192,6 +207,109 @@ def _anthropic_call(api_key: str, model: str, system: str, messages: list, tools
         raise HTTPException(status_code=502, detail=f"Error de Anthropic ({exc.code}): {detail}")
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"No se pudo contactar a Anthropic: {exc}")
+
+
+def _post_json(url: str, headers: dict, payload: dict, provider_label: str) -> dict:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"content-type": "application/json", **headers},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:300]
+        raise HTTPException(status_code=502, detail=f"Error de {provider_label} ({exc.code}): {detail}")
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"No se pudo contactar a {provider_label}: {exc}")
+
+
+def _openai_call(api_key: str, model: str, system: str, messages: list, tools: list) -> dict:
+    """Chat Completions de OpenAI con function calling."""
+    oai_tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": t["name"],
+                "description": t["description"],
+                "parameters": t["input_schema"],
+            },
+        }
+        for t in tools
+    ]
+    payload = {
+        "model": model,
+        "max_completion_tokens": 1024,
+        "messages": [{"role": "system", "content": system}, *messages],
+        "tools": oai_tools,
+        "tool_choice": "auto",
+    }
+    data = _post_json(
+        "https://api.openai.com/v1/chat/completions",
+        {"authorization": f"Bearer {api_key}"},
+        payload,
+        "OpenAI",
+    )
+    return (data.get("choices") or [{}])[0].get("message") or {}
+
+
+def _gemini_call(api_key: str, model: str, system: str, contents: list) -> dict:
+    """generateContent de Gemini con function calling."""
+    declarations = [
+        {
+            "name": t["name"],
+            "description": t["description"],
+            "parameters": _gemini_schema(t["input_schema"]),
+        }
+        for t in TOOLS
+    ]
+    payload = {
+        "system_instruction": {"parts": [{"text": system}]},
+        "contents": contents,
+        "tools": [{"function_declarations": declarations}],
+        "generationConfig": {"maxOutputTokens": 1024},
+    }
+    return _gemini_generate(api_key, model, payload)
+
+
+def _gemini_generate(api_key: str, model: str, payload: dict) -> dict:
+    """Llama a Gemini pasando la key como query param (formato oficial)."""
+    safe_model = urllib.parse.quote(model, safe="")
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{safe_model}:generateContent?key={urllib.parse.quote(api_key, safe='')}"
+    )
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"content-type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:300]
+        raise HTTPException(status_code=502, detail=f"Error de Gemini ({exc.code}): {detail}")
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"No se pudo contactar a Gemini: {exc}")
+
+
+def _gemini_schema(schema: dict) -> dict:
+    """Adapta un JSON Schema a OpenAPI schema (subset que acepta Gemini)."""
+    out = {"type": schema.get("type", "object")}
+    if "description" in schema:
+        out["description"] = schema["description"]
+    props = schema.get("properties") or {}
+    if props:
+        out["properties"] = {k: _gemini_schema(v) for k, v in props.items()}
+    if schema.get("required"):
+        out["required"] = schema["required"]
+    if schema.get("enum"):
+        out["enum"] = schema["enum"]
+    return out
 
 
 # ------------------------------- herramientas -------------------------------
@@ -349,6 +467,104 @@ class AssistantChatIn(BaseModel):
     messages: list[AssistantMessage] = Field(min_length=1, max_length=40)
 
 
+def _chat_anthropic(api_key: str, model: str, system: str, messages: list,
+                    tdb: Session, tenant_id: int, user: User) -> str:
+    msgs = list(messages)
+    for _ in range(MAX_TOOL_ROUNDS):
+        resp = _anthropic_call(api_key, model, system, msgs, TOOLS)
+        content = resp.get("content") or []
+        if resp.get("stop_reason") != "tool_use":
+            text = "".join(b.get("text", "") for b in content if b.get("type") == "text").strip()
+            return text or "(sin respuesta)"
+        msgs.append({"role": "assistant", "content": content})
+        tool_results = []
+        for block in content:
+            if block.get("type") != "tool_use":
+                continue
+            output = _run_tool(tdb, tenant_id, block.get("name", ""),
+                               block.get("input") or {}, user)
+            tool_results.append({
+                "type": "tool_result",
+                "tool_use_id": block.get("id"),
+                "content": output,
+            })
+        msgs.append({"role": "user", "content": tool_results})
+    raise HTTPException(status_code=502, detail="El asistente excedió el máximo de pasos")
+
+
+def _chat_openai(api_key: str, model: str, system: str, messages: list,
+                 tdb: Session, tenant_id: int, user: User) -> str:
+    msgs = [{"role": "system", "content": system}, *messages]
+    for _ in range(MAX_TOOL_ROUNDS):
+        # _openai_call antepone el system; msgs[0] ya es ese system message.
+        msg = _openai_call(api_key, model, system, msgs[1:], TOOLS)
+        tool_calls = msg.get("tool_calls") or []
+        msgs.append(msg)
+        if not tool_calls:
+            return (msg.get("content") or "").strip() or "(sin respuesta)"
+        for tc in tool_calls:
+            fn = tc.get("function") or {}
+            try:
+                args = json.loads(fn.get("arguments") or "{}")
+            except (TypeError, ValueError):
+                args = {}
+            output = _run_tool(tdb, tenant_id, fn.get("name", ""), args, user)
+            msgs.append({"role": "tool", "tool_call_id": tc.get("id"), "content": output})
+    raise HTTPException(status_code=502, detail="El asistente excedió el máximo de pasos")
+
+
+def _gemini_contents(messages: list) -> list:
+    """Historial -> contents de Gemini (role user/model, parts de texto).
+
+    Fusiona turnos consecutivos del mismo rol porque Gemini exige
+    alternancia estricta.
+    """
+    contents = []
+    for m in messages:
+        role = "user" if m["role"] == "user" else "model"
+        part = {"text": m["content"]}
+        if contents and contents[-1]["role"] == role:
+            contents[-1]["parts"].append(part)
+        else:
+            contents.append({"role": role, "parts": [part]})
+    # Gemini exige que el primer turno sea 'user'.
+    if contents and contents[0]["role"] != "user":
+        contents.insert(0, {"role": "user", "parts": [{"text": "Hola"}]})
+    return contents
+
+
+def _chat_gemini(api_key: str, model: str, system: str, messages: list,
+                 tdb: Session, tenant_id: int, user: User) -> str:
+    contents = _gemini_contents(messages)
+    for _ in range(MAX_TOOL_ROUNDS):
+        resp = _gemini_call(api_key, model, system, contents)
+        cand = (resp.get("candidates") or [{}])[0]
+        content = cand.get("content") or {}
+        parts = content.get("parts") or []
+        fcalls = [p["functionCall"] for p in parts if p.get("functionCall")]
+        if not fcalls:
+            text = "".join(p.get("text", "") for p in parts).strip()
+            return text or "(sin respuesta)"
+        contents.append(content)
+        fr_parts = []
+        for fc in fcalls:
+            output = _run_tool(
+                tdb, tenant_id, fc.get("name", ""), fc.get("args") or {}, user
+            )
+            try:
+                parsed = json.loads(output)
+            except (TypeError, ValueError):
+                parsed = {"result": output}
+            fr_parts.append({
+                "functionResponse": {
+                    "name": fc.get("name", ""),
+                    "response": {"result": parsed},
+                }
+            })
+        contents.append({"role": "user", "parts": fr_parts})
+    raise HTTPException(status_code=502, detail="El asistente excedió el máximo de pasos")
+
+
 @router.get("/status")
 def assistant_status(
     db: Session = Depends(get_db),
@@ -358,8 +574,8 @@ def assistant_status(
     """Indica si el asistente está disponible para el cliente del usuario."""
     if user.tenant_id is None:
         return {"enabled": False, "provider": None, "model": None}
-    key, model, _name = _tenant_ai(tdb, db, user.tenant_id)
-    return {"enabled": bool(key), "provider": "anthropic" if key else None, "model": model or None}
+    provider, key, model, _name = _tenant_ai(tdb, db, user.tenant_id)
+    return {"enabled": bool(key), "provider": provider or None, "model": model or None}
 
 
 @router.post("/chat")
@@ -369,20 +585,20 @@ def assistant_chat(
     tdb: Session = Depends(get_tenant_db),
     user: User = Depends(get_current_user),
 ):
-    """Chat con Claude usando las herramientas del tenant.
+    """Chat con el proveedor de IA configurado usando herramientas del tenant.
 
     Loop de tool-use: el modelo pide consultas/acciones, el backend las
     ejecuta con la sesión del tenant y devuelve los resultados.
     """
     if user.tenant_id is None:
         raise HTTPException(status_code=403, detail="Sin cliente asociado")
-    api_key, model, company = _tenant_ai(tdb, db, user.tenant_id)
+    provider, api_key, model, company = _tenant_ai(tdb, db, user.tenant_id)
     if not api_key:
         raise HTTPException(
             status_code=400,
             detail=(
                 "El asistente IA no está configurado para este cliente. "
-                "Un administrador puede agregar su API key de Anthropic en "
+                "Un administrador puede agregar su API key en "
                 "Ajustes → Datos de la empresa → Asistente IA."
             ),
         )
@@ -397,32 +613,10 @@ def assistant_chat(
         raise HTTPException(status_code=400, detail="El último mensaje debe ser del usuario")
     messages = [{"role": m["role"], "content": m["content"]} for m in history]
 
-    for _ in range(MAX_TOOL_ROUNDS):
-        resp = _anthropic_call(api_key, model, system, messages, TOOLS)
-        content = resp.get("content") or []
-        stop = resp.get("stop_reason")
-
-        if stop != "tool_use":
-            text = "".join(b.get("text", "") for b in content if b.get("type") == "text").strip()
-            return {"reply": text or "(sin respuesta)", "model": model}
-
-        # Ejecuta todas las herramientas pedidas y devuelve los resultados.
-        messages.append({"role": "assistant", "content": content})
-        tool_results = []
-        for block in content:
-            if block.get("type") != "tool_use":
-                continue
-            output = _run_tool(
-                tdb, user.tenant_id, block.get("name", ""),
-                block.get("input") or {}, user,
-            )
-            tool_results.append(
-                {
-                    "type": "tool_result",
-                    "tool_use_id": block.get("id"),
-                    "content": output,
-                }
-            )
-        messages.append({"role": "user", "content": tool_results})
-
-    raise HTTPException(status_code=502, detail="El asistente excedió el máximo de pasos")
+    if provider == "openai":
+        reply = _chat_openai(api_key, model, system, messages, tdb, user.tenant_id, user)
+    elif provider == "gemini":
+        reply = _chat_gemini(api_key, model, system, messages, tdb, user.tenant_id, user)
+    else:
+        reply = _chat_anthropic(api_key, model, system, messages, tdb, user.tenant_id, user)
+    return {"reply": reply, "model": model, "provider": provider}
