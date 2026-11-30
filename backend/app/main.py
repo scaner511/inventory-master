@@ -258,8 +258,6 @@ def _migrate_settings_warehouses(db: Session) -> None:
         ("warehouse1_name", "VARCHAR(120)"),
         ("warehouse2_name", "VARCHAR(120)"),
         ("warehouse3_name", "VARCHAR(120)"),
-        ("anthropic_api_key", "TEXT"),
-        ("anthropic_model", "VARCHAR(120)"),
     ]
     for column, definition in migrations:
         if column in cols:
@@ -890,6 +888,8 @@ TENANT_COLUMN_MIGRATIONS = [
     ("settings", "warehouse3_name", "VARCHAR(120)"),
     ("settings", "itbis_rate", "NUMERIC(5, 2) DEFAULT 18"),
     ("settings", "currency", "VARCHAR(10) DEFAULT 'DOP'"),
+    ("settings", "anthropic_api_key", "TEXT"),
+    ("settings", "anthropic_model", "VARCHAR(120)"),
     ("visit_events", "approved", "BOOLEAN DEFAULT FALSE"),
     ("visit_events", "approved_by", "INTEGER"),
     ("visit_events", "approved_at", "TIMESTAMP"),
