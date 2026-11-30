@@ -258,6 +258,8 @@ def _migrate_settings_warehouses(db: Session) -> None:
         ("warehouse1_name", "VARCHAR(120)"),
         ("warehouse2_name", "VARCHAR(120)"),
         ("warehouse3_name", "VARCHAR(120)"),
+        ("anthropic_api_key", "TEXT"),
+        ("anthropic_model", "VARCHAR(120)"),
     ]
     for column, definition in migrations:
         if column in cols:

@@ -423,6 +423,10 @@ class Setting(BaseBusiness):
     # Código de moneda ISO (DOP, USD, EUR...). La calculadora lo usa para
     # formatear los montos.
     currency: Mapped[str] = mapped_column(String(10), default="DOP")
+    # API key de Anthropic para el Asistente IA (la configura el admin del
+    # cliente en Ajustes; tiene prioridad sobre la config del Super Admin).
+    anthropic_api_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    anthropic_model: Mapped[str | None] = mapped_column(String(120), nullable=True)
 
 
 # ==============================================================================

@@ -135,18 +135,34 @@ reporte ya vienen sin ITBIS para comisión.
 - Si no sabes algo o la herramienta falla, dilo honestamente."""
 
 
-def _tenant_ai(db: Session, tenant_id: int) -> tuple[str | None, str, str]:
-    """Devuelve (api_key, model, company_name) si el cliente tiene Claude activo."""
-    tenant = db.get(Tenant, tenant_id)
-    if tenant is None or not tenant.ai_enabled:
-        return None, "", ""
-    if (tenant.ai_provider or "").strip().lower() != "anthropic":
-        return None, "", ""
-    key = (tenant.ai_api_key or "").strip()
+def _tenant_ai(tdb: Session, db: Session, tenant_id: int) -> tuple[str | None, str, str]:
+    """Devuelve (api_key, model, company_name) si el cliente tiene Claude activo.
+
+    Prioridad: la API key que el admin del cliente guarda en sus Ajustes
+    (settings.anthropic_api_key). Si no hay, se usa la config del Super Admin
+    (tenants.ai_* con provider 'anthropic').
+    """
+    company = ""
+    model = ""
+    try:
+        st = get_or_create_settings(tdb, tenant_id)
+        key = (st.anthropic_api_key or "").strip()
+        model = (st.anthropic_model or "").strip()
+        company = (st.company_name or "").strip()
+    except Exception:
+        key = ""
     if not key:
-        return None, "", ""
-    model = (tenant.ai_model or "").strip() or DEFAULT_MODEL
-    return key, model, tenant.name or ""
+        tenant = db.get(Tenant, tenant_id)
+        if tenant is None or not tenant.ai_enabled:
+            return None, "", company
+        if (tenant.ai_provider or "").strip().lower() != "anthropic":
+            return None, "", company
+        key = (tenant.ai_api_key or "").strip()
+        model = model or (tenant.ai_model or "").strip()
+        company = company or (tenant.name or "")
+    if not key:
+        return None, "", company
+    return key, model or DEFAULT_MODEL, company
 
 
 def _anthropic_call(api_key: str, model: str, system: str, messages: list, tools: list) -> dict:
@@ -336,12 +352,13 @@ class AssistantChatIn(BaseModel):
 @router.get("/status")
 def assistant_status(
     db: Session = Depends(get_db),
+    tdb: Session = Depends(get_tenant_db),
     user: User = Depends(get_current_user),
 ):
     """Indica si el asistente está disponible para el cliente del usuario."""
     if user.tenant_id is None:
         return {"enabled": False, "provider": None, "model": None}
-    key, model, _name = _tenant_ai(db, user.tenant_id)
+    key, model, _name = _tenant_ai(tdb, db, user.tenant_id)
     return {"enabled": bool(key), "provider": "anthropic" if key else None, "model": model or None}
 
 
@@ -359,14 +376,14 @@ def assistant_chat(
     """
     if user.tenant_id is None:
         raise HTTPException(status_code=403, detail="Sin cliente asociado")
-    api_key, model, company = _tenant_ai(db, user.tenant_id)
+    api_key, model, company = _tenant_ai(tdb, db, user.tenant_id)
     if not api_key:
         raise HTTPException(
             status_code=400,
             detail=(
                 "El asistente IA no está configurado para este cliente. "
-                "El Super Admin debe habilitar Claude (provider anthropic) "
-                "con su API key en la configuración del cliente."
+                "Un administrador puede agregar su API key de Anthropic en "
+                "Ajustes → Datos de la empresa → Asistente IA."
             ),
         )
 
