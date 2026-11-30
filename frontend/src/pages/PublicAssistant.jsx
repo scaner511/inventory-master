@@ -5,6 +5,7 @@ import {
   publicAssistantChat,
   requestPublicAssistantAccess,
 } from '../api/index.js'
+import { API_BASE } from '../api/client.js'
 
 const DEVICE_KEY = 'im_asst_device_id'
 const LAST_TOKEN_KEY = 'im_asst_last_token'
@@ -96,7 +97,7 @@ function PublicChat({ token, info }) {
   }
 
   return (
-    <div className="mx-auto flex h-[calc(100vh-7rem)] max-w-3xl flex-col">
+    <div className="mx-auto flex h-full min-h-[26rem] w-full max-w-3xl flex-1 flex-col">
       <div className="mb-3 flex items-center justify-between">
         <div>
           <h1 className="text-xl font-bold text-slate-100">Asistente IA</h1>
@@ -354,13 +355,62 @@ export default function PublicAssistant() {
   }
 
   return (
-    <div className="min-h-screen bg-[#0b1220] p-4">
-      <div className="mx-auto mb-4 max-w-4xl rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-4 py-3 text-center text-xs text-emerald-300">
-        Dispositivo autorizado
-        {info.tenant_name ? ` · ${info.tenant_name}` : ''}
-        {info.label ? ` · ${info.label}` : ''}
-      </div>
+    <PublicShell token={token} info={info}>
       <PublicChat key={token} token={token} info={info} />
+    </PublicShell>
+  )
+}
+
+// Mismo aspecto que el Layout de la plataforma: sidebar con logo y header
+// con la marca, pero sin menú ni sesión (solo el asistente).
+function PublicShell({ token, info, children }) {
+  const [logoFailed, setLogoFailed] = useState(false)
+  const logoUrl = `${API_BASE}/assistant/public/${encodeURIComponent(token)}/logo`
+
+  return (
+    <div className="flex min-h-screen bg-[#0b1220]">
+      <aside className="sticky top-0 hidden h-screen w-64 flex-col overflow-y-auto border-r border-slate-800 bg-[#050a18] p-3 md:flex">
+        <div className="mb-3 mt-1 flex flex-col items-center gap-0.5">
+          {!logoFailed ? (
+            <div className="flex h-[168px] w-[168px] items-center justify-center overflow-hidden rounded-3xl border border-slate-700 bg-white">
+              <img
+                src={logoUrl}
+                alt="Logo"
+                className="h-full w-full object-contain p-2"
+                onError={() => setLogoFailed(true)}
+              />
+            </div>
+          ) : (
+            <div className="flex h-[168px] w-[168px] items-center justify-center rounded-3xl bg-gradient-to-br from-blue-500 to-indigo-600 text-6xl">
+              📦
+            </div>
+          )}
+          {info.tenant_name && (
+            <p className="mt-1 text-center text-[11px] font-bold text-slate-100">{info.tenant_name}</p>
+          )}
+        </div>
+
+        <nav className="flex flex-col gap-0.5">
+          <div className="flex items-center gap-2 rounded-md bg-blue-600 px-2 py-[7px] text-[10px] font-medium leading-tight text-white shadow-lg shadow-blue-600/20">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M8 10h8m-8 4h5M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            Asistente IA
+          </div>
+        </nav>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 flex items-center gap-4 border-b border-slate-800 bg-[#0b1220]/90 px-4 py-3 backdrop-blur md:px-8">
+          <h1 className="text-lg font-bold text-blue-400 md:text-xl">INVENTORY MASTER OS</h1>
+          <div className="ml-auto hidden text-right sm:block">
+            <p className="text-sm font-semibold text-slate-200">{info.tenant_name || 'Asistente IA'}</p>
+            <p className="text-xs text-slate-400">Acceso por enlace</p>
+          </div>
+        </header>
+
+        <main className="flex flex-1 flex-col p-4 md:p-8">{children}</main>
+      </div>
     </div>
   )
 }

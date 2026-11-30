@@ -17,8 +17,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -925,6 +927,24 @@ def assistant_public_access(token: str, data: AssistantAccessIn, db: Session = D
     link.last_seen_at = datetime.utcnow()
     db.commit()
     return _assistant_status_payload(link, tenant, "pending", "Solicitud enviada. Espera a que el administrador apruebe este dispositivo.")
+
+
+@public_router.get("/{token}/logo")
+def assistant_public_logo(token: str, db: Session = Depends(get_db)):
+    """Logo del cliente para la página pública del asistente."""
+    link = _assistant_public_link(db, token)
+    tenant = db.get(Tenant, link.tenant_id)
+    if tenant is None or not tenant.is_active or link.status == "revoked":
+        raise HTTPException(status_code=404, detail="No hay logo configurado")
+    from app.database import get_tenant_session
+    tdb = get_tenant_session(tenant.id)
+    try:
+        setting = get_or_create_settings(tdb, tenant.id)
+        if not setting.logo_path or not Path(setting.logo_path).exists():
+            raise HTTPException(status_code=404, detail="No hay logo configurado")
+        return FileResponse(setting.logo_path)
+    finally:
+        tdb.close()
 
 
 @public_router.get("/{token}/status")
