@@ -12,6 +12,7 @@ las llamadas a Anthropic se hacen aquí, por lo que no se expone en
 ``/api/ai/config``.
 """
 import json
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -282,26 +283,41 @@ def _gemini_call(api_key: str, model: str, system: str, contents: list) -> dict:
 
 
 def _gemini_generate(api_key: str, model: str, payload: dict) -> dict:
-    """Llama a Gemini pasando la key como query param (formato oficial)."""
-    safe_model = urllib.parse.quote(model, safe="")
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{safe_model}:generateContent?key={urllib.parse.quote(api_key, safe='')}"
-    )
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"content-type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:300]
-        raise HTTPException(status_code=502, detail=f"Error de Gemini ({exc.code}): {detail}")
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"No se pudo contactar a Gemini: {exc}")
+    """Llama a Gemini pasando la key como query param (formato oficial).
+
+    Reintenta errores transitorios (429/503 por saturación) y, si el modelo
+    configurado es el default, prueba un modelo de respaldo antes de fallar.
+    """
+    models = [model]
+    if model == DEFAULT_MODELS["gemini"]:
+        models.append("gemini-3.1-flash-lite")
+    last_detail = ""
+    for m in models:
+        safe_model = urllib.parse.quote(m, safe="")
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{safe_model}:generateContent?key={urllib.parse.quote(api_key, safe='')}"
+        )
+        for attempt in range(3):
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"content-type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")[:300]
+                last_detail = f"Error de Gemini ({exc.code}): {detail}"
+                if exc.code in (429, 500, 502, 503) and attempt < 2:
+                    time.sleep(2 * (attempt + 1))
+                    continue
+                break
+            except Exception as exc:
+                raise HTTPException(status_code=502, detail=f"No se pudo contactar a Gemini: {exc}")
+    raise HTTPException(status_code=502, detail=last_detail or "Error de Gemini")
 
 
 def _gemini_schema(schema: dict) -> dict:
