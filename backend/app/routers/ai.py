@@ -40,13 +40,17 @@ CURATED_MODELS: list[tuple[str, str, str, bool]] = [
     ("azure:openai/gpt-5.4-nano", "GPT-5.4 Nano (Puter)", "puter", False),
     ("azure:openai/gpt-4o-mini", "GPT-4o mini (Puter)", "puter", False),
     ("anthropic:anthropic/claude-haiku-4-5", "Claude Haiku 4.5 (Puter)", "puter", False),
+    # --- Anthropic directo (API key de console.anthropic.com; lo usa el
+    #     Asistente IA del backend, NO el navegador) ---
+    ("claude-sonnet-4-5-20250929", "Claude Sonnet 4.5 (Anthropic)", "anthropic", False),
+    ("claude-haiku-4-5-20251001", "Claude Haiku 4.5 (Anthropic)", "anthropic", False),
     # --- Gemini directo (API key de Google AI Studio) ---
     ("gemini-2.5-flash", "Gemini 2.5 Flash (Google)", "gemini", False),
     ("gemini-2.0-flash", "Gemini 2.0 Flash (Google)", "gemini", False),
     ("gemini-2.5-flash-lite", "Gemini 2.5 Flash Lite (Google)", "gemini", False),
 ]
 
-VALID_PROVIDERS = ("puter", "gemini")
+VALID_PROVIDERS = ("puter", "gemini", "anthropic")
 
 
 @router.get("/models", response_model=list[AiModelOut])
@@ -75,6 +79,10 @@ def get_ai_config(
     if provider not in VALID_PROVIDERS:
         provider = "puter"
     token = (tenant.ai_api_key or "").strip() or None
+    # Con Anthropic las llamadas las hace el backend (Asistente IA), así que
+    # la llave no se expone al navegador.
+    if provider == "anthropic":
+        token = None
     return AiConfigOut(
         enabled=bool(tenant.ai_enabled) and bool(token),
         provider=provider,

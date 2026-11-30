@@ -570,29 +570,38 @@ function TenantsTab() {
                   >
                     <option value="puter">Puter (token de puter.com)</option>
                     <option value="gemini">Google Gemini (API key de AI Studio)</option>
+                    <option value="anthropic">Anthropic Claude (Asistente IA)</option>
                   </Select>
                 </Field>
                 <Field
-                  label={form.ai_provider === 'gemini' ? 'API key de Google Gemini' : 'Token de Puter'}
+                  label={
+                    form.ai_provider === 'gemini'
+                      ? 'API key de Google Gemini'
+                      : form.ai_provider === 'anthropic'
+                        ? 'API key de Anthropic'
+                        : 'Token de Puter'
+                  }
                   hint={
                     form.ai_api_key_set
-                      ? 'Ya hay un token guardado. Escribe uno nuevo para reemplazarlo, o déjalo vacío para conservarlo.'
+                      ? 'Ya hay una llave guardada. Escribe una nueva para reemplazarla, o déjalo vacío para conservarla.'
                       : form.ai_provider === 'gemini'
                         ? 'Créala en aistudio.google.com/apikey.'
-                        : 'Cópialo desde puter.com/dashboard → Create token.'
+                        : form.ai_provider === 'anthropic'
+                          ? 'Créala en console.anthropic.com → API Keys. Se usa en el servidor para el Asistente IA.'
+                          : 'Cópialo desde puter.com/dashboard → Create token.'
                   }
                 >
                   <Input
                     type="password"
                     value={form.ai_api_key}
                     onChange={(e) => setForm({ ...form, ai_api_key: e.target.value })}
-                    placeholder={form.ai_api_key_set ? '•••••••• (guardado)' : form.ai_provider === 'gemini' ? 'AIza...' : 'sk-...'}
+                    placeholder={form.ai_api_key_set ? '•••••••• (guardado)' : form.ai_provider === 'gemini' ? 'AIza...' : form.ai_provider === 'anthropic' ? 'sk-ant-...' : 'sk-...'}
                     autoComplete="new-password"
                   />
                 </Field>
                 <Field label="Modelo de IA" hint="Modelos con visión (leen imágenes). Los marcados 🆓 son gratis.">
                   <Select value={form.ai_model} onChange={(e) => setForm({ ...form, ai_model: e.target.value })}>
-                    <option value="">— Predeterminado (Gemini 3.8 Flash) —</option>
+                    <option value="">— Predeterminado —</option>
                     {aiModels
                       .filter((m) => (m.provider || 'puter') === form.ai_provider)
                       .map((m) => (
@@ -607,7 +616,7 @@ function TenantsTab() {
                   <Input
                     value={form.ai_model}
                     onChange={(e) => setForm({ ...form, ai_model: e.target.value })}
-                    placeholder={form.ai_provider === 'gemini' ? 'ej: gemini-2.5-flash' : 'ej: openrouter:google/gemma-4-31b-it:free'}
+                    placeholder={form.ai_provider === 'gemini' ? 'ej: gemini-2.5-flash' : form.ai_provider === 'anthropic' ? 'ej: claude-sonnet-4-5-20250929' : 'ej: openrouter:google/gemma-4-31b-it:free'}
                     className="font-mono text-xs"
                   />
                 </Field>

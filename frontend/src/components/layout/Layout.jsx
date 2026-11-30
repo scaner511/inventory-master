@@ -14,6 +14,7 @@ const NAV = [
   { to: '/sales-report', label: 'Reporte Mensual', module: 'commercial', icon: 'M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z' },
   { to: '/captacion', label: 'Captación', module: 'capture', icon: 'M12 8v13m0-13V6a2 2 0 112 2h-2zm0 0V5.5A2.5 2.5 0 109.5 8H12zm-7 4h14M5 12a2 2 0 110-4h14a2 2 0 110 4M5 12v7a2 2 0 002 2h10a2 2 0 002-2v-7' },
   { to: '/captacion/dashboard', label: 'Dashboard Captación', module: 'capture', icon: 'M11 3.055A9.001 9.001 0 1020.945 13H11V3.055z' },
+  { to: '/assistant', label: 'Asistente IA', icon: 'M8 10h8m-8 4h5M21 12a9 9 0 11-18 0 9 9 0 0118 0z' },
   { to: '/calculator', label: 'Calculadora', module: 'calculator', icon: 'M9 7h6m0 10v-3m-3 3h.01M9 17h.01M9 14h.01M12 14h.01M15 14h.01M12 17h.01M15 17h.01M12 14h.01M9 14h.01M15 11h.01M12 11h.01M9 11h.01M12 8h.01M15 8h.01M9 8h.01' },
   { to: '/loans', label: 'Préstamos', module: 'inventory', icon: 'M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4' },
   { to: '/history', label: 'Historial', module: 'inventory', icon: 'M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z', adminOnly: true },

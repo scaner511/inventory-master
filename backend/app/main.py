@@ -18,6 +18,7 @@ from app.deps import require_valid_license
 from app.routers import (
     ai as ai_router,
     appointments,
+    assistant,
     audit,
     auth,
     backup,
@@ -1196,6 +1197,7 @@ app.include_router(backup.router, dependencies=business_deps)
 app.include_router(backup.oauth_router)
 app.include_router(audit.router, dependencies=business_deps)
 app.include_router(ai_router.router, dependencies=business_deps)
+app.include_router(assistant.router, dependencies=business_deps)
 app.include_router(warehouse_transfers.router, dependencies=business_deps)
 
 

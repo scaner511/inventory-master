@@ -736,6 +736,16 @@ export async function createCalculatorLinksBulk(payload = {}) {
   return data
 }
 
+export async function getAssistantStatus() {
+  const { data } = await api.get('/assistant/status')
+  return data
+}
+
+export async function assistantChat(messages) {
+  const { data } = await api.post('/assistant/chat', { messages })
+  return data
+}
+
 export async function updateCalculatorLink(id, payload = {}) {
   const { data } = await api.put(`/calculator/links/${id}`, payload)
   return data

@@ -288,7 +288,7 @@ def update_tenant(tenant_id: int, data: TenantUpdate, db: Session = Depends(get_
         tenant.ai_enabled = data.ai_enabled
     if "ai_provider" in (data.model_fields_set or set()):
         prov = (data.ai_provider or "").strip().lower()
-        tenant.ai_provider = prov if prov in ("puter", "gemini") else None
+        tenant.ai_provider = prov if prov in ("puter", "gemini", "anthropic") else None
     if "ai_api_key" in (data.model_fields_set or set()):
         # Cadena vacía = borrar el token guardado.
         token = (data.ai_api_key or "").strip()

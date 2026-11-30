@@ -19,6 +19,7 @@ import SuperAdmin from './pages/SuperAdmin.jsx'
 import License from './pages/License.jsx'
 import ChangePassword from './pages/ChangePassword.jsx'
 import Calculator from './pages/Calculator.jsx'
+import Assistant from './pages/Assistant.jsx'
 import PublicCalculator from './pages/PublicCalculator.jsx'
 import { useEffect, useState } from 'react'
 import { getLicenseStatus } from './api/index.js'
@@ -229,6 +230,14 @@ export default function App() {
         <Route path="/admin" element={<Admin />} />
         <Route path="/superadmin" element={<SuperAdmin />} />
         <Route path="/change-password" element={<ChangePassword />} />
+        <Route
+          path="/assistant"
+          element={
+            <LicenseGate>
+              <Assistant />
+            </LicenseGate>
+          }
+        />
         <Route
           path="/calculator"
           element={
