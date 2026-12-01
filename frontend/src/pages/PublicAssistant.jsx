@@ -64,6 +64,8 @@ function Spinner() {
 const SUGGESTIONS = [
   '¿Cómo van las ventas de este mes?',
   '¿Qué productos tienen el stock más bajo?',
+  '¿Qué préstamos están vencidos?',
+  '¿Hay recepciones de mercancía por vencer?',
   'Muéstrame los prospectos con mejores probabilidades',
   '¿Qué citas tengo en los próximos 7 días?',
 ]

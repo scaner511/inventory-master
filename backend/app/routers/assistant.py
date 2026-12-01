@@ -16,7 +16,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -27,7 +27,27 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.deps import get_current_user, get_or_create_settings, get_tenant_db, require_admin
-from app.models import Appointment, CalculatorLink, Product, Prospect, Tenant, User
+from app.models import (
+    Appointment,
+    AuditLog,
+    CalculatorLink,
+    CaptureCampaign,
+    CaptureEntry,
+    Loan,
+    LoanItem,
+    Notification,
+    Product,
+    Prospect,
+    PublicCaptureSession,
+    ProspectActivity,
+    ProspectHistory,
+    ProspectNote,
+    TemporaryStorage,
+    TemporaryStorageHistory,
+    Tenant,
+    User,
+    VisitEvent,
+)
 from app.routers import reports as reports_router
 
 router = APIRouter(prefix="/api/assistant", tags=["assistant"])
@@ -121,22 +141,202 @@ TOOLS = [
             "required": ["full_name"],
         },
     },
+    {
+        "name": "search_products",
+        "description": (
+            "Busca productos del inventario por código o nombre. Devuelve "
+            "stock, precios, condición y ubicaciones. Úsalo para validar "
+            "información de productos, precios y existencias."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Código o nombre del producto"},
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "get_prospect_detail",
+        "description": (
+            "Ficha completa de un prospecto: datos de contacto, etapa "
+            "comercial, valor de oportunidad, probabilidad, notas, "
+            "actividades e historial reciente. Úsalo para validar todo lo "
+            "que se sabe de un prospecto/cliente."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "prospect_id": {"type": "integer", "description": "ID del prospecto"},
+                "query": {"type": "string", "description": "Nombre o teléfono si no tienes el ID"},
+            },
+        },
+    },
+    {
+        "name": "list_loans",
+        "description": (
+            "Lista los préstamos de mercancía: por vendedor, estado "
+            "(activos, vencidos, completados) y unidades pendientes."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "status": {
+                    "type": "string",
+                    "enum": ["activos", "vencidos", "completados", "todos"],
+                    "description": "Filtrar por estado (por defecto activos)",
+                },
+                "seller": {"type": "string", "description": "Nombre del vendedor (opcional)"},
+                "limit": {"type": "integer", "description": "Máximo de resultados (por defecto 15)"},
+            },
+        },
+    },
+    {
+        "name": "get_loan_detail",
+        "description": "Detalle completo de un préstamo: productos, cantidades, devoluciones y fechas.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "loan_id": {"type": "integer", "description": "ID del préstamo"},
+            },
+            "required": ["loan_id"],
+        },
+    },
+    {
+        "name": "list_temporary_storage",
+        "description": (
+            "Lista las recepciones de mercancía (mercancía de terceros): "
+            "por estado, tercero, vencimiento y unidades."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "status": {
+                    "type": "string",
+                    "enum": ["activos", "vencidos", "por_vencer", "devueltos", "todos"],
+                    "description": "Filtrar por estado (por defecto activos)",
+                },
+                "query": {"type": "string", "description": "Nombre del tercero, número o código"},
+                "limit": {"type": "integer", "description": "Máximo de resultados (por defecto 15)"},
+            },
+        },
+    },
+    {
+        "name": "get_storage_detail",
+        "description": (
+            "Detalle de una recepción de mercancía por ID, número "
+            "(REC-...) o código corto (TS-...): productos, fechas, estado y "
+            "trazabilidad."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "storage_id": {"type": "integer", "description": "ID de la recepción"},
+                "query": {"type": "string", "description": "Número REC-... o código TS-..."},
+            },
+        },
+    },
+    {
+        "name": "list_users",
+        "description": (
+            "Lista los usuarios del equipo del cliente: usuario, nombre de "
+            "vendedor, rol y estado. Solo administradores."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Usuario o nombre a buscar (opcional)"},
+            },
+        },
+    },
+    {
+        "name": "get_company_info",
+        "description": (
+            "Información de configuración del cliente: nombre de empresa, "
+            "ITBIS, moneda y umbral de stock bajo."
+        ),
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "list_notifications",
+        "description": "Notificaciones recientes del usuario actual (campana del sistema).",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "unread_only": {"type": "boolean", "description": "Solo no leídas (por defecto true)"},
+                "limit": {"type": "integer", "description": "Máximo (por defecto 10)"},
+            },
+        },
+    },
+    {
+        "name": "capture_summary",
+        "description": (
+            "Resumen del módulo de captación: campañas, jornadas abiertas, "
+            "participaciones registradas y vendedores con más captaciones."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "days": {"type": "integer", "description": "Días hacia atrás (por defecto 30)"},
+            },
+        },
+    },
+    {
+        "name": "list_audit_events",
+        "description": (
+            "Historial reciente de movimientos del inventario: entradas, "
+            "salidas, ajustes y préstamos registrados."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "days": {"type": "integer", "description": "Días hacia atrás (por defecto 7)"},
+                "query": {"type": "string", "description": "Producto o texto a buscar (opcional)"},
+                "limit": {"type": "integer", "description": "Máximo (por defecto 15)"},
+            },
+        },
+    },
+    {
+        "name": "list_visit_events",
+        "description": (
+            "Eventos de visita recientes (calculadora y cierres de citas): "
+            "vendedor, resultado, monto y estado de aprobación de ventas."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "days": {"type": "integer", "description": "Días hacia atrás (por defecto 30)"},
+                "seller": {"type": "string", "description": "Vendedor (opcional)"},
+                "limit": {"type": "integer", "description": "Máximo (por defecto 15)"},
+            },
+        },
+    },
 ]
 
 SYSTEM_PROMPT = """Eres el asistente interno de "Inventory Master OS", un sistema de \
-gestión comercial con inventario, calculadora de financiamiento, CRM de \
-prospectos, citas y reportes de ventas por vendedor.
+gestión comercial multi-módulo. Los módulos del cliente pueden incluir: \
+inventario (productos, stock, precios), préstamos de mercancía, recepción \
+de mercancía de terceros, CRM de prospectos (fichas, citas, seguimiento, \
+reportes de ventas por vendedor), calculadora de financiamiento, módulo de \
+captación con campañas y premios, historial de movimientos, notificaciones \
+y configuración de empresa.
 
 Reglas:
 - Responde siempre en español, de forma clara y breve.
-- Para CUALQUIER dato del negocio (ventas, inventario, prospectos, citas, \
-comisiones) DEBES usar las herramientas disponibles. Nunca inventes cifras.
-- Si el usuario pide algo que requiere una acción (crear prospecto, etc.), \
-primero confirma los datos con él; solo ejecuta la herramienta cuando haya \
-confirmación explícita.
+- Para CUALQUIER dato del negocio DEBES usar las herramientas disponibles: \
+ventas y comisiones, inventario y productos, prospectos y su ficha \
+completa, citas, préstamos, recepciones de mercancía, usuarios del equipo, \
+configuración, captación, historial y visitas. Nunca inventes cifras.
+- Si el usuario pide validar información (un precio, un stock, el estado \
+de un préstamo o una recepción, los datos de un prospecto), búscala con \
+la herramienta correspondiente y responde con los datos reales.
+- Si el usuario pide una acción (crear prospecto, etc.), primero confirma \
+los datos con él; solo ejecuta la herramienta cuando haya confirmación \
+explícita.
 - Los montos están en la moneda configurada del cliente; las ventas del \
 reporte ya vienen sin ITBIS para comisión.
-- Si no sabes algo o la herramienta falla, dilo honestamente."""
+- Si un módulo no tiene datos o la herramienta falla, dilo honestamente \
+y sugiere revisar ese módulo en el sistema."""
 
 
 ASSISTANT_PROVIDERS = ("anthropic", "openai", "gemini")
@@ -458,7 +658,477 @@ def _tool_create_prospect(tdb: Session, tenant_id: int, args: dict, user: User) 
     return {"ok": True, "id": p.id, "name": p.full_name}
 
 
-def _run_tool(tdb: Session, tenant_id: int, name: str, args: dict, user: User) -> str:
+def _tool_search_products(tdb: Session, tenant_id: int, args: dict) -> list:
+    q = (args.get("query") or "").strip()
+    if len(q) < 2:
+        return []
+    like = f"%{q}%"
+    rows = (
+        tdb.query(Product)
+        .filter(
+            Product.tenant_id == tenant_id,
+            (Product.name.ilike(like)) | (Product.code.ilike(like)),
+        )
+        .order_by(Product.name)
+        .limit(10)
+        .all()
+    )
+    return [
+        {
+            "id": p.id,
+            "code": p.code,
+            "name": p.name,
+            "stock": p.stock,
+            "purchase_price": float(p.purchase_price or 0),
+            "sale_price": float(p.sale_price or 0),
+            "condition": p.condition,
+            "location1": p.location1,
+            "location2": p.location2,
+            "location3": p.location3,
+        }
+        for p in rows
+    ]
+
+
+def _find_prospect(tdb: Session, tenant_id: int, args: dict) -> Prospect | None:
+    pid = args.get("prospect_id")
+    if pid:
+        return tdb.query(Prospect).filter(Prospect.id == pid, Prospect.tenant_id == tenant_id).first()
+    q = (args.get("query") or "").strip()
+    if len(q) < 2:
+        return None
+    like = f"%{q}%"
+    return (
+        tdb.query(Prospect)
+        .filter(
+            Prospect.tenant_id == tenant_id,
+            (Prospect.full_name.ilike(like)) | (Prospect.phone.ilike(like)),
+        )
+        .order_by(Prospect.created_at.desc())
+        .first()
+    )
+
+
+def _tool_get_prospect_detail(tdb: Session, tenant_id: int, args: dict) -> dict:
+    p = _find_prospect(tdb, tenant_id, args)
+    if p is None:
+        return {"error": "Prospecto no encontrado"}
+    notes = (
+        tdb.query(ProspectNote)
+        .filter(ProspectNote.prospect_id == p.id, ProspectNote.tenant_id == tenant_id)
+        .order_by(ProspectNote.created_at.desc())
+        .limit(5)
+        .all()
+    )
+    activities = (
+        tdb.query(ProspectActivity)
+        .filter(ProspectActivity.prospect_id == p.id, ProspectActivity.tenant_id == tenant_id)
+        .order_by(ProspectActivity.created_at.desc())
+        .limit(8)
+        .all()
+    )
+    history = (
+        tdb.query(ProspectHistory)
+        .filter(ProspectHistory.prospect_id == p.id, ProspectHistory.tenant_id == tenant_id)
+        .order_by(ProspectHistory.timestamp.desc())
+        .limit(8)
+        .all()
+    )
+    return {
+        "id": p.id,
+        "name": p.full_name,
+        "phone": p.phone,
+        "address": p.address,
+        "occupation": p.occupation,
+        "marital_status": p.marital_status,
+        "prospector_name": p.prospector_name,
+        "status": p.status,
+        "commercial_status": p.commercial_status,
+        "rating": p.rating,
+        "close_probability": p.close_probability,
+        "monthly_value": float(p.monthly_value or 0),
+        "setup_value": float(p.setup_value or 0),
+        "opportunity_value": float(p.opportunity_value),
+        "weighted_value": round(float(p.weighted_value), 2),
+        "next_followup_at": p.next_followup_at.isoformat() if p.next_followup_at else None,
+        "converted_at": p.converted_at.isoformat() if p.converted_at else None,
+        "lost_reason": p.lost_reason,
+        "notes": p.notes,
+        "recent_notes": [{"text": n.text, "at": n.created_at.isoformat() if n.created_at else None} for n in notes],
+        "recent_activities": [
+            {
+                "kind": a.kind,
+                "status": a.status,
+                "scheduled_at": a.scheduled_at.isoformat() if a.scheduled_at else None,
+                "observation": a.observation,
+                "result": a.result,
+            }
+            for a in activities
+        ],
+        "recent_history": [
+            {"action": h.action, "detail": h.detail, "at": h.timestamp.isoformat() if h.timestamp else None}
+            for h in history
+        ],
+    }
+
+
+def _loan_dict(l: Loan) -> dict:
+    return {
+        "id": l.id,
+        "seller": l.seller,
+        "phone": l.phone,
+        "loan_date": l.loan_date.isoformat() if l.loan_date else None,
+        "due_date": l.due_date.isoformat() if l.due_date else None,
+        "pending_units": l.pending,
+        "completed": l.completed,
+        "overdue": l.overdue,
+        "product_names": [i.product_name for i in l.items[:5]],
+    }
+
+
+def _tool_list_loans(tdb: Session, tenant_id: int, args: dict) -> dict:
+    status = args.get("status") or "activos"
+    try:
+        limit = max(1, min(50, int(args.get("limit") or 15)))
+    except (TypeError, ValueError):
+        limit = 15
+    q = tdb.query(Loan).filter(Loan.tenant_id == tenant_id)
+    if status == "vencidos":
+        q = q.filter(Loan.due_date < date.today())
+    elif status == "activos":
+        q = q.filter(Loan.due_date >= date.today())
+    elif status == "completados":
+        rows = q.all()
+        rows = [l for l in rows if l.completed]
+        seller = (args.get("seller") or "").strip().lower()
+        if seller:
+            rows = [l for l in rows if seller in (l.seller or "").lower()]
+        rows.sort(key=lambda l: l.loan_date or datetime.min, reverse=True)
+        return {"status": status, "count": len(rows), "loans": [_loan_dict(l) for l in rows[:limit]]}
+    seller = (args.get("seller") or "").strip().lower()
+    if seller:
+        q = q.filter(Loan.seller.ilike(f"%{seller}%"))
+    if status == "todos":
+        rows = q.order_by(Loan.loan_date.desc()).limit(limit).all()
+    else:
+        rows = q.order_by(Loan.due_date).limit(limit).all()
+        if status == "activos":
+            rows = [l for l in rows if not l.completed]
+        elif status == "vencidos":
+            rows = [l for l in rows if not l.completed]
+    return {"status": status, "count": len(rows), "loans": [_loan_dict(l) for l in rows]}
+
+
+def _tool_get_loan_detail(tdb: Session, tenant_id: int, args: dict) -> dict:
+    loan = tdb.query(Loan).filter(Loan.id == args.get("loan_id"), Loan.tenant_id == tenant_id).first()
+    if loan is None:
+        return {"error": "Préstamo no encontrado"}
+    return {
+        **_loan_dict(loan),
+        "items": [
+            {
+                "product": i.product_name,
+                "quantity": i.quantity,
+                "returned": i.returned_qty,
+                "pending": i.pending,
+                "completed": i.completed,
+                "location_out": i.location_out,
+            }
+            for i in loan.items
+        ],
+        "note": loan.note,
+    }
+
+
+def _storage_dict(s: TemporaryStorage) -> dict:
+    return {
+        "id": s.id,
+        "number": s.number,
+        "short_code": s.short_code,
+        "party_name": s.party_name,
+        "party_company": s.party_company,
+        "entry_date": s.entry_date.isoformat() if s.entry_date else None,
+        "deadline_date": s.deadline_date.isoformat() if s.deadline_date else None,
+        "days_left": s.days_left,
+        "status": s.status,
+        "computed_status": s.computed_status,
+        "total_units": s.total_units,
+        "exit_type": s.exit_type,
+        "exit_date": s.exit_date.isoformat() if s.exit_date else None,
+    }
+
+
+def _tool_list_temporary_storage(tdb: Session, tenant_id: int, args: dict) -> dict:
+    status = args.get("status") or "activos"
+    try:
+        limit = max(1, min(50, int(args.get("limit") or 15)))
+    except (TypeError, ValueError):
+        limit = 15
+    q = tdb.query(TemporaryStorage).filter(TemporaryStorage.tenant_id == tenant_id)
+    query = (args.get("query") or "").strip()
+    if query:
+        like = f"%{query}%"
+        q = q.filter(
+            (TemporaryStorage.party_name.ilike(like))
+            | (TemporaryStorage.party_company.ilike(like))
+            | (TemporaryStorage.number.ilike(like))
+            | (TemporaryStorage.short_code.ilike(like))
+        )
+    today = date.today()
+    if status == "activos":
+        q = q.filter(TemporaryStorage.status.in_(["recibido", "almacenado"]))
+    elif status == "vencidos":
+        q = q.filter(
+            TemporaryStorage.status.in_(["recibido", "almacenado"]),
+            TemporaryStorage.deadline_date < today,
+        )
+    elif status == "por_vencer":
+        q = q.filter(
+            TemporaryStorage.status.in_(["recibido", "almacenado"]),
+            TemporaryStorage.deadline_date >= today,
+            TemporaryStorage.deadline_date <= today + timedelta(days=7),
+        )
+    elif status == "devueltos":
+        q = q.filter(TemporaryStorage.status.in_(["devuelto", "retirado"]))
+    rows = q.order_by(TemporaryStorage.deadline_date).limit(limit).all()
+    return {"status": status, "count": len(rows), "storages": [_storage_dict(s) for s in rows]}
+
+
+def _tool_get_storage_detail(tdb: Session, tenant_id: int, args: dict) -> dict:
+    sid = args.get("storage_id")
+    query = (args.get("query") or "").strip()
+    q = tdb.query(TemporaryStorage).filter(TemporaryStorage.tenant_id == tenant_id)
+    if sid:
+        s = q.filter(TemporaryStorage.id == sid).first()
+    elif query:
+        s = q.filter(
+            (TemporaryStorage.number == query)
+            | (TemporaryStorage.short_code == query)
+            | (TemporaryStorage.party_name.ilike(f"%{query}%"))
+        ).order_by(TemporaryStorage.entry_date.desc()).first()
+    else:
+        s = None
+    if s is None:
+        return {"error": "Recepción no encontrada"}
+    history = (
+        tdb.query(TemporaryStorageHistory)
+        .filter(TemporaryStorageHistory.storage_id == s.id, TemporaryStorageHistory.tenant_id == tenant_id)
+        .order_by(TemporaryStorageHistory.timestamp.desc())
+        .limit(10)
+        .all()
+    )
+    return {
+        **_storage_dict(s),
+        "party_phone": s.party_phone,
+        "party_email": s.party_email,
+        "reference_document": s.reference_document,
+        "exit_responsible": s.exit_responsible,
+        "exit_document": s.exit_document,
+        "exit_note": s.exit_note,
+        "note": s.note,
+        "items": [
+            {
+                "product": i.product_name,
+                "description": i.description,
+                "pallets": i.pallets,
+                "quantity": i.quantity,
+                "returned": i.returned_qty,
+                "pending": max(i.quantity - i.returned_qty, 0),
+                "note": i.note,
+            }
+            for i in s.items
+        ],
+        "history": [
+            {
+                "action": h.action,
+                "detail": h.detail,
+                "at": h.timestamp.isoformat() if h.timestamp else None,
+            }
+            for h in history
+        ],
+    }
+
+
+def _tool_list_users(pdb: Session, tenant_id: int, args: dict) -> dict:
+    if pdb is None:
+        return {"error": "No disponible en este contexto"}
+    q = (args.get("query") or "").strip()
+    query = pdb.query(User).filter(User.tenant_id == tenant_id, User.is_active.is_(True))
+    if q:
+        like = f"%{q}%"
+        query = query.filter((User.username.ilike(like)) | (User.seller_name.ilike(like)))
+    rows = query.order_by(User.username).limit(30).all()
+    return {
+        "count": len(rows),
+        "users": [
+            {
+                "username": u.username,
+                "seller_name": u.seller_name,
+                "role": u.role,
+                "last_login": u.last_login.isoformat() if u.last_login else None,
+            }
+            for u in rows
+        ],
+    }
+
+
+def _tool_get_company_info(tdb: Session, tenant_id: int) -> dict:
+    st = get_or_create_settings(tdb, tenant_id)
+    return {
+        "company_name": st.company_name,
+        "itbis_rate": float(st.itbis_rate or 0) if getattr(st, "itbis_rate", None) is not None else None,
+        "currency": getattr(st, "currency", None),
+        "low_stock_threshold": getattr(st, "low_stock_threshold", None),
+    }
+
+
+def _tool_list_notifications(tdb: Session, tenant_id: int, user: User, args: dict) -> dict:
+    if getattr(user, "id", None) is None:
+        return []
+    unread_only = args.get("unread_only", True)
+    try:
+        limit = max(1, min(30, int(args.get("limit") or 10)))
+    except (TypeError, ValueError):
+        limit = 10
+    q = (
+        tdb.query(Notification)
+        .filter(Notification.tenant_id == tenant_id, Notification.user_id == user.id)
+        .order_by(Notification.created_at.desc())
+        .limit(limit)
+    )
+    if unread_only:
+        q = q.filter(Notification.read.is_(False))
+    rows = q.all()
+    return [
+        {
+            "id": n.id,
+            "kind": n.kind,
+            "title": n.title,
+            "body": n.body,
+            "read": n.read,
+            "created_at": n.created_at.isoformat() if n.created_at else None,
+        }
+        for n in rows
+    ]
+
+
+def _tool_capture_summary(tdb: Session, tenant_id: int, args: dict) -> dict:
+    try:
+        days = max(1, min(365, int(args.get("days") or 30)))
+    except (TypeError, ValueError):
+        days = 30
+    since = date.today() - timedelta(days=days)
+    campaigns = (
+        tdb.query(CaptureCampaign)
+        .filter(CaptureCampaign.tenant_id == tenant_id)
+        .order_by(CaptureCampaign.created_at.desc())
+        .limit(10)
+        .all()
+    )
+    entries = (
+        tdb.query(CaptureEntry)
+        .filter(CaptureEntry.tenant_id == tenant_id, CaptureEntry.entry_date >= since)
+        .all()
+    )
+    open_sessions = (
+        tdb.query(PublicCaptureSession)
+        .filter(
+            PublicCaptureSession.tenant_id == tenant_id,
+            PublicCaptureSession.status == "abierta",
+        )
+        .count()
+    )
+    by_vendor: dict[str, int] = {}
+    for e in entries:
+        name = e.vendor_name or "Desconocido"
+        by_vendor[name] = by_vendor.get(name, 0) + 1
+    top = sorted(by_vendor.items(), key=lambda kv: kv[1], reverse=True)[:10]
+    return {
+        "days": days,
+        "entries_in_period": len(entries),
+        "open_sessions": open_sessions,
+        "campaigns": [
+            {
+                "id": c.id,
+                "name": c.name,
+                "status": c.status,
+                "start_date": c.start_date.isoformat() if c.start_date else None,
+                "end_date": c.end_date.isoformat() if c.end_date else None,
+            }
+            for c in campaigns
+        ],
+        "top_vendors": [{"vendor": v, "entries": n} for v, n in top],
+    }
+
+
+def _tool_list_audit_events(tdb: Session, tenant_id: int, args: dict) -> dict:
+    try:
+        days = max(1, min(90, int(args.get("days") or 7)))
+    except (TypeError, ValueError):
+        days = 7
+    try:
+        limit = max(1, min(40, int(args.get("limit") or 15)))
+    except (TypeError, ValueError):
+        limit = 15
+    since = datetime.utcnow() - timedelta(days=days)
+    q = (
+        tdb.query(AuditLog)
+        .filter(AuditLog.tenant_id == tenant_id, AuditLog.timestamp >= since)
+        .order_by(AuditLog.timestamp.desc())
+        .limit(limit)
+    )
+    query = (args.get("query") or "").strip()
+    if query:
+        like = f"%{query}%"
+        q = q.filter((AuditLog.product_name.ilike(like)) | (AuditLog.detail.ilike(like)))
+    rows = q.all()
+    return [
+        {
+            "action": a.action,
+            "product": a.product_name,
+            "quantity": a.quantity,
+            "detail": a.detail,
+            "at": a.timestamp.isoformat() if a.timestamp else None,
+        }
+        for a in rows
+    ]
+
+
+def _tool_list_visit_events(tdb: Session, tenant_id: int, args: dict) -> dict:
+    try:
+        days = max(1, min(365, int(args.get("days") or 30)))
+    except (TypeError, ValueError):
+        days = 30
+    try:
+        limit = max(1, min(40, int(args.get("limit") or 15)))
+    except (TypeError, ValueError):
+        limit = 15
+    since = datetime.utcnow() - timedelta(days=days)
+    q = (
+        tdb.query(VisitEvent)
+        .filter(VisitEvent.tenant_id == tenant_id, VisitEvent.created_at >= since)
+        .order_by(VisitEvent.created_at.desc())
+        .limit(limit)
+    )
+    seller = (args.get("seller") or "").strip()
+    if seller:
+        q = q.filter(VisitEvent.seller_label.ilike(f"%{seller}%"))
+    rows = q.all()
+    return [
+        {
+            "seller": v.seller_label,
+            "result": v.result,
+            "source": v.source,
+            "approved": v.approved,
+            "quote_total": float(v.quote_total) if v.quote_total is not None else None,
+            "note": v.note,
+            "at": v.created_at.isoformat() if v.created_at else None,
+        }
+        for v in rows
+    ]
+
+
+def _run_tool(tdb: Session, tenant_id: int, name: str, args: dict, user: User, pdb: Session | None = None) -> str:
     try:
         if name == "get_sales_report":
             result = _tool_get_sales_report(tdb, tenant_id, args or {}, user.id, user.role)
@@ -471,6 +1141,33 @@ def _run_tool(tdb: Session, tenant_id: int, name: str, args: dict, user: User) -
             result = _tool_list_appointments(tdb, tenant_id, args or {})
         elif name == "create_prospect":
             result = _tool_create_prospect(tdb, tenant_id, args or {}, user)
+        elif name == "search_products":
+            result = _tool_search_products(tdb, tenant_id, args or {})
+        elif name == "get_prospect_detail":
+            result = _tool_get_prospect_detail(tdb, tenant_id, args or {})
+        elif name == "list_loans":
+            result = _tool_list_loans(tdb, tenant_id, args or {})
+        elif name == "get_loan_detail":
+            result = _tool_get_loan_detail(tdb, tenant_id, args or {})
+        elif name == "list_temporary_storage":
+            result = _tool_list_temporary_storage(tdb, tenant_id, args or {})
+        elif name == "get_storage_detail":
+            result = _tool_get_storage_detail(tdb, tenant_id, args or {})
+        elif name == "list_users":
+            if getattr(user, "role", "") not in ("admin", "superadmin"):
+                result = {"error": "Solo un administrador puede consultar la lista de usuarios"}
+            else:
+                result = _tool_list_users(pdb, tenant_id, args or {})
+        elif name == "get_company_info":
+            result = _tool_get_company_info(tdb, tenant_id)
+        elif name == "list_notifications":
+            result = _tool_list_notifications(tdb, tenant_id, user, args or {})
+        elif name == "capture_summary":
+            result = _tool_capture_summary(tdb, tenant_id, args or {})
+        elif name == "list_audit_events":
+            result = _tool_list_audit_events(tdb, tenant_id, args or {})
+        elif name == "list_visit_events":
+            result = _tool_list_visit_events(tdb, tenant_id, args or {})
         else:
             result = {"error": f"Herramienta desconocida: {name}"}
         return json.dumps(result, ensure_ascii=False, default=str)[:12000]
@@ -493,7 +1190,7 @@ class AssistantChatIn(BaseModel):
 
 
 def _chat_anthropic(api_key: str, model: str, system: str, messages: list,
-                    tdb: Session, tenant_id: int, user: User) -> str:
+                    tdb: Session, tenant_id: int, user: User, pdb: Session | None = None) -> str:
     msgs = list(messages)
     for _ in range(MAX_TOOL_ROUNDS):
         resp = _anthropic_call(api_key, model, system, msgs, TOOLS)
@@ -507,7 +1204,7 @@ def _chat_anthropic(api_key: str, model: str, system: str, messages: list,
             if block.get("type") != "tool_use":
                 continue
             output = _run_tool(tdb, tenant_id, block.get("name", ""),
-                               block.get("input") or {}, user)
+                               block.get("input") or {}, user, pdb)
             tool_results.append({
                 "type": "tool_result",
                 "tool_use_id": block.get("id"),
@@ -518,7 +1215,7 @@ def _chat_anthropic(api_key: str, model: str, system: str, messages: list,
 
 
 def _chat_openai(api_key: str, model: str, system: str, messages: list,
-                 tdb: Session, tenant_id: int, user: User) -> str:
+                 tdb: Session, tenant_id: int, user: User, pdb: Session | None = None) -> str:
     msgs = [{"role": "system", "content": system}, *messages]
     for _ in range(MAX_TOOL_ROUNDS):
         # _openai_call antepone el system; msgs[0] ya es ese system message.
@@ -533,7 +1230,7 @@ def _chat_openai(api_key: str, model: str, system: str, messages: list,
                 args = json.loads(fn.get("arguments") or "{}")
             except (TypeError, ValueError):
                 args = {}
-            output = _run_tool(tdb, tenant_id, fn.get("name", ""), args, user)
+            output = _run_tool(tdb, tenant_id, fn.get("name", ""), args, user, pdb)
             msgs.append({"role": "tool", "tool_call_id": tc.get("id"), "content": output})
     raise HTTPException(status_code=502, detail="El asistente excedió el máximo de pasos")
 
@@ -559,7 +1256,7 @@ def _gemini_contents(messages: list) -> list:
 
 
 def _chat_gemini(api_key: str, model: str, system: str, messages: list,
-                 tdb: Session, tenant_id: int, user: User) -> str:
+                 tdb: Session, tenant_id: int, user: User, pdb: Session | None = None) -> str:
     contents = _gemini_contents(messages)
     for _ in range(MAX_TOOL_ROUNDS):
         resp = _gemini_call(api_key, model, system, contents)
@@ -574,7 +1271,7 @@ def _chat_gemini(api_key: str, model: str, system: str, messages: list,
         fr_parts = []
         for fc in fcalls:
             output = _run_tool(
-                tdb, tenant_id, fc.get("name", ""), fc.get("args") or {}, user
+                tdb, tenant_id, fc.get("name", ""), fc.get("args") or {}, user, pdb
             )
             try:
                 parsed = json.loads(output)
@@ -639,11 +1336,11 @@ def assistant_chat(
     messages = [{"role": m["role"], "content": m["content"]} for m in history]
 
     if provider == "openai":
-        reply = _chat_openai(api_key, model, system, messages, tdb, user.tenant_id, user)
+        reply = _chat_openai(api_key, model, system, messages, tdb, user.tenant_id, user, db)
     elif provider == "gemini":
-        reply = _chat_gemini(api_key, model, system, messages, tdb, user.tenant_id, user)
+        reply = _chat_gemini(api_key, model, system, messages, tdb, user.tenant_id, user, db)
     else:
-        reply = _chat_anthropic(api_key, model, system, messages, tdb, user.tenant_id, user)
+        reply = _chat_anthropic(api_key, model, system, messages, tdb, user.tenant_id, user, db)
     return {"reply": reply, "model": model, "provider": provider}
 
 
@@ -999,11 +1696,11 @@ def assistant_public_chat(token: str, data: AssistantPublicChatIn, db: Session =
         actor = db.get(User, actor_id) if actor_id else None
         user_ctx = actor or types.SimpleNamespace(id=None, role="user", tenant_id=tenant.id)
         if provider == "openai":
-            reply = _chat_openai(api_key, model, system, messages, tdb, tenant.id, user_ctx)
+            reply = _chat_openai(api_key, model, system, messages, tdb, tenant.id, user_ctx, db)
         elif provider == "gemini":
-            reply = _chat_gemini(api_key, model, system, messages, tdb, tenant.id, user_ctx)
+            reply = _chat_gemini(api_key, model, system, messages, tdb, tenant.id, user_ctx, db)
         else:
-            reply = _chat_anthropic(api_key, model, system, messages, tdb, tenant.id, user_ctx)
+            reply = _chat_anthropic(api_key, model, system, messages, tdb, tenant.id, user_ctx, db)
         return {"reply": reply, "model": model, "provider": provider, "tenant_name": tenant.name}
     finally:
         tdb.close()
