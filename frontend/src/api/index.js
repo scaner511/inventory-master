@@ -746,6 +746,16 @@ export async function assistantChat(messages) {
   return data
 }
 
+export async function confirmAssistantAction(actionId) {
+  const { data } = await api.post(`/assistant/actions/${actionId}/confirm`)
+  return data
+}
+
+export async function cancelAssistantAction(actionId) {
+  const { data } = await api.post(`/assistant/actions/${actionId}/cancel`)
+  return data
+}
+
 // ---- Asistente IA: enlaces públicos (misma mecánica que la calculadora) ----
 
 export async function listAssistantLinks() {

@@ -17,7 +17,7 @@ from contextvars import ContextVar
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -30,6 +30,7 @@ from app.database import get_db
 from app.deps import get_current_user, get_or_create_settings, get_tenant_db, require_admin
 from app.models import (
     Appointment,
+    AssistantPendingAction,
     AuditLog,
     CalculatorLink,
     CaptureCampaign,
@@ -49,7 +50,13 @@ from app.models import (
     User,
     VisitEvent,
 )
+from app.routers import appointments as appointments_router
+from app.routers import loans as loans_router
+from app.routers import products as products_router
 from app.routers import reports as reports_router
+from app.schemas import AppointmentCreate, LoanReturn, LoanUpdate, ProductCreate
+from app.utils import locations as loc_utils
+from app.utils.audit import record_audit
 
 router = APIRouter(prefix="/api/assistant", tags=["assistant"])
 
@@ -331,14 +338,141 @@ configuración, captación, historial y visitas. Nunca inventes cifras.
 - Si el usuario pide validar información (un precio, un stock, el estado \
 de un préstamo o una recepción, los datos de un prospecto), búscala con \
 la herramienta correspondiente y responde con los datos reales.
-- Si el usuario pide una acción (crear prospecto, etc.), primero confirma \
-los datos con él; solo ejecuta la herramienta cuando haya confirmación \
-explícita.
+- Acciones de escritura (crear productos, ajustar stock, crear citas, crear \
+prospectos, actualizar, devolver o cerrar préstamos): usa SOLO las herramientas \
+propose_* (o create_prospect). Ninguna se ejecuta hasta que el usuario la \
+confirme con el botón. Por eso NUNCA digas que una acción ya está hecha: di que \
+quedó propuesta y pide confirmación.
+- Antes de proponer, pregunta lo que falte: el almacén (si no lo indicaron, \
+pregunta cuál de los almacenes del cliente, usando sus nombres); en ajustes de \
+stock, si es SUMAR a lo que hay o REEMPLAZAR la cantidad (no lo asumas); en \
+citas, el prospecto, la fecha y la hora.
+- Si la fecha no trae zona horaria, se usa la del cliente (UTC-4).
+- Si una herramienta devuelve un error, explícaselo al usuario y pregunta cómo seguir.
 - Los montos están en la moneda configurada del cliente; las ventas del \
 reporte ya vienen sin ITBIS para comisión.
 - Si un módulo no tiene datos o la herramienta falla, dilo honestamente \
 y sugiere revisar ese módulo en el sistema."""
 
+
+_SLOT_PROP = {
+    "type": "integer",
+    "description": "Almacén: 1 = primer almacén, 2 = segundo (Vehículo), 3 = tercero. Obligatorio; pregunta al usuario si no lo dio.",
+}
+
+TOOLS.extend([
+    {
+        "name": "propose_stock_change",
+        "description": (
+            "PROPONE ajustar la cantidad de un producto en un almacén. No ejecuta nada "
+            "hasta que el usuario confirme. Exige almacén y modo (sumar o reemplazar)."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "product_code": {"type": "string", "description": "Código del producto"},
+                "slot": _SLOT_PROP,
+                "mode": {
+                    "type": "string",
+                    "enum": ["add", "set"],
+                    "description": "add = SUMAR a la cantidad actual; set = REEMPLAZAR por esta cantidad",
+                },
+                "quantity": {"type": "integer", "description": "Cantidad (entero >= 0)"},
+            },
+            "required": ["product_code", "slot", "mode", "quantity"],
+        },
+    },
+    {
+        "name": "propose_product_create",
+        "description": "PROPONE crear un producto nuevo con su stock inicial en un almacén.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "code": {"type": "string"},
+                "name": {"type": "string"},
+                "slot": _SLOT_PROP,
+                "quantity": {"type": "integer", "description": "Stock inicial en ese almacén"},
+                "purchase_price": {"type": "number"},
+                "sale_price": {"type": "number"},
+                "condition": {
+                    "type": "string",
+                    "enum": ["buen_estado", "incompleto", "usado"],
+                },
+            },
+            "required": ["code", "name", "slot", "quantity"],
+        },
+    },
+    {
+        "name": "propose_appointment",
+        "description": (
+            "PROPONE crear una cita para un prospecto existente. Requiere prospecto, "
+            "fecha y hora de inicio."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "prospect_id": {"type": "integer"},
+                "prospect_name": {"type": "string", "description": "Si no se conoce el id"},
+                "start_at": {
+                    "type": "string",
+                    "description": "Inicio en ISO 8601 local, ej. 2026-12-15T15:00 (sin zona = UTC-4)",
+                },
+                "duration_minutes": {"type": "integer", "description": "Por defecto 60"},
+                "address": {"type": "string"},
+                "phone": {"type": "string"},
+                "observation": {"type": "string"},
+            },
+            "required": ["start_at"],
+        },
+    },
+    {
+        "name": "propose_loan_update",
+        "description": "PROPONE actualizar datos de un préstamo (vendedor, teléfono, vencimiento, nota).",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "loan_id": {"type": "integer"},
+                "seller": {"type": "string"},
+                "phone": {"type": "string"},
+                "due_date": {"type": "string", "description": "AAAA-MM-DD"},
+                "note": {"type": "string"},
+            },
+            "required": ["loan_id"],
+        },
+    },
+    {
+        "name": "propose_loan_return",
+        "description": (
+            "PROPONE registrar la devolución de unidades de un préstamo. Exige almacén "
+            "donde entra la mercancía."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "loan_id": {"type": "integer"},
+                "product_code": {"type": "string", "description": "Código del producto prestado (si el préstamo tiene varios)"},
+                "quantity": {"type": "integer", "description": "Unidades que se devuelven"},
+                "slot": _SLOT_PROP,
+            },
+            "required": ["loan_id", "quantity", "slot"],
+        },
+    },
+    {
+        "name": "propose_loan_close",
+        "description": (
+            "PROPONE cerrar un préstamo: devolver todo lo pendiente. Exige almacén donde "
+            "entra la mercancía."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "loan_id": {"type": "integer"},
+                "slot": _SLOT_PROP,
+            },
+            "required": ["loan_id", "slot"],
+        },
+    },
+])
 
 ASSISTANT_PROVIDERS = ("anthropic", "openai", "gemini")
 DEFAULT_MODELS = {
@@ -1129,12 +1263,397 @@ def _tool_list_visit_events(tdb: Session, tenant_id: int, args: dict) -> dict:
     ]
 
 
+# ============================ ACCIONES (proponer y confirmar) ============================
+#
+# El agente nunca escribe directamente. Cada herramienta ``propose_*`` valida los
+# datos y guarda una propuesta; la acción solo se ejecuta cuando el mismo usuario
+# la confirma (``POST /api/assistant/actions/{id}/confirm``). Las ejecuciones
+# reutilizan las mismas funciones de las rutas (validaciones y auditoría).
+
+_NEW_ACTIONS: ContextVar[list | None] = ContextVar("assistant_new_actions", default=None)
+ACTION_TTL = timedelta(minutes=15)
+ASSISTANT_TZ = timezone(timedelta(hours=-4))  # zona del cliente (sin horario de verano)
+
+_PROPOSE_MAP = {
+    "propose_stock_change": "stock_change",
+    "propose_product_create": "product_create",
+    "propose_appointment": "appointment_create",
+    "propose_loan_update": "loan_update",
+    "propose_loan_return": "loan_return",
+    "propose_loan_close": "loan_close",
+    "create_prospect": "create_prospect",
+}
+
+
+def _slot_names_for(tdb: Session, tenant_id: int) -> list[str]:
+    st = get_or_create_settings(tdb, tenant_id)
+    return [
+        (st.warehouse1_name or "").strip() or "Almacén Principal",
+        (st.warehouse2_name or "").strip() or "Vehículo",
+        (st.warehouse3_name or "").strip() or "Almacén Secundario",
+    ]
+
+
+def _check_slot(value) -> int:
+    try:
+        slot = int(value)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Indica el almacén (1, 2 o 3)")
+    if slot not in (1, 2, 3):
+        raise HTTPException(status_code=400, detail="El almacén debe ser 1, 2 o 3")
+    return slot
+
+
+def _check_qty(value, *, allow_zero: bool = True) -> int:
+    try:
+        qty = int(value)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="La cantidad debe ser un número entero")
+    if qty < 0 or (qty == 0 and not allow_zero):
+        raise HTTPException(status_code=400, detail="La cantidad no es válida")
+    return qty
+
+
+def _check_float(value) -> float:
+    try:
+        return max(float(value or 0), 0.0)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Precio no válido")
+
+
+def _find_product(tdb: Session, tenant_id: int, code) -> Product:
+    code = (code or "").strip()
+    if not code:
+        raise HTTPException(status_code=400, detail="Indica el código del producto")
+    prod = tdb.query(Product).filter(Product.tenant_id == tenant_id, Product.code == code).first()
+    if prod is None:
+        raise HTTPException(status_code=404, detail=f"No existe un producto con código '{code}'")
+    return prod
+
+
+def _resolve_prospect(tdb: Session, tenant_id: int, args: dict) -> Prospect:
+    if args.get("prospect_id"):
+        try:
+            pid = int(args["prospect_id"])
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="Id de prospecto no válido")
+        prospect = tdb.query(Prospect).filter(Prospect.id == pid, Prospect.tenant_id == tenant_id).first()
+        if prospect is None:
+            raise HTTPException(status_code=404, detail="Prospecto no encontrado")
+        return prospect
+    name = (args.get("prospect_name") or "").strip()
+    if len(name) < 2:
+        raise HTTPException(status_code=400, detail="Indica el prospecto (nombre o id)")
+    matches = (
+        tdb.query(Prospect)
+        .filter(Prospect.tenant_id == tenant_id, Prospect.full_name.ilike(f"%{name}%"))
+        .limit(6)
+        .all()
+    )
+    if not matches:
+        raise HTTPException(status_code=404, detail=f"No encontré un prospecto llamado '{name}'. Puede crearse primero con create_prospect.")
+    if len(matches) > 1:
+        opts = ", ".join(f"{m.full_name} (id {m.id})" for m in matches)
+        raise HTTPException(status_code=400, detail=f"Hay varios prospectos con ese nombre: {opts}. Indica cuál.")
+    return matches[0]
+
+
+def _get_tenant_loan(tdb: Session, tenant_id: int, loan_id) -> Loan:
+    try:
+        lid = int(loan_id)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Indica el número del préstamo")
+    loan = tdb.query(Loan).filter(Loan.id == lid, Loan.tenant_id == tenant_id).first()
+    if loan is None:
+        raise HTTPException(status_code=404, detail=f"No existe el préstamo #{lid}")
+    return loan
+
+
+def _match_loan_item(tdb: Session, loan: Loan, code) -> LoanItem:
+    pending = [i for i in loan.items if i.pending > 0]
+    code = (code or "").strip().lower()
+    if code:
+        found = []
+        for item in loan.items:
+            prod = tdb.get(Product, item.product_id) if item.product_id else None
+            if (prod and prod.code.lower() == code) or code in item.product_name.lower():
+                found.append(item)
+        if not found:
+            raise HTTPException(status_code=404, detail=f"El préstamo #{loan.id} no tiene el producto '{code}'")
+        if len(found) > 1:
+            raise HTTPException(status_code=400, detail="Hay varios productos que coinciden; indica el código exacto")
+        return found[0]
+    if len(pending) == 1:
+        return pending[0]
+    if not pending:
+        raise HTTPException(status_code=400, detail=f"El préstamo #{loan.id} no tiene nada pendiente")
+    raise HTTPException(status_code=400, detail="El préstamo tiene varios productos pendientes; indica el código")
+
+
+def _fmt_local(utc_naive: datetime) -> str:
+    return utc_naive.replace(tzinfo=timezone.utc).astimezone(ASSISTANT_TZ).strftime("%d/%m/%Y %H:%M")
+
+
+def _describe_action(tdb: Session, tenant_id: int, action: str, args: dict) -> tuple[dict, str]:
+    """Valida una propuesta y devuelve (payload guardado, resumen para el usuario)."""
+    names = _slot_names_for(tdb, tenant_id)
+
+    if action == "stock_change":
+        prod = _find_product(tdb, tenant_id, args.get("product_code"))
+        slot = _check_slot(args.get("slot"))
+        mode = str(args.get("mode") or "").strip().lower()
+        if mode not in ("add", "set"):
+            raise HTTPException(status_code=400, detail="Indica si se SUMA a lo que hay o se REEMPLAZA la cantidad")
+        qty = _check_qty(args.get("quantity"))
+        rows = loc_utils.rows_for(tdb, prod)
+        current = rows[slot - 1].quantity if slot - 1 < len(rows) else 0
+        new = current + qty if mode == "add" else qty
+        if new < 0:
+            raise HTTPException(status_code=400, detail="El resultado quedaría negativo")
+        verb = f"Sumar {qty} u. a" if mode == "add" else f"Reemplazar la cantidad de {names[slot - 1]} por {qty} u. en"
+        summary = (
+            f"{verb} «{prod.name}» ({prod.code}) en «{names[slot - 1]}». "
+            f"Hay {current}; quedaría en {new}."
+        )
+        return {"product_id": prod.id, "slot": slot, "mode": mode, "quantity": qty}, summary
+
+    if action == "product_create":
+        code = str(args.get("code") or "").strip()
+        name = str(args.get("name") or "").strip()
+        if not code or not name:
+            raise HTTPException(status_code=400, detail="Indica código y nombre del producto")
+        if tdb.query(Product).filter(Product.tenant_id == tenant_id, Product.code == code).first():
+            raise HTTPException(status_code=400, detail=f"Ya existe un producto con código '{code}'")
+        slot = _check_slot(args.get("slot"))
+        qty = _check_qty(args.get("quantity"))
+        condition = str(args.get("condition") or "buen_estado")
+        if condition not in ("buen_estado", "incompleto", "usado"):
+            condition = "buen_estado"
+        payload = {
+            "code": code[:50], "name": name[:255], "slot": slot, "quantity": qty,
+            "purchase_price": _check_float(args.get("purchase_price")),
+            "sale_price": _check_float(args.get("sale_price")),
+            "condition": condition,
+        }
+        summary = f"Crear producto «{payload['name']}» ({payload['code']}) con {qty} u. en «{names[slot - 1]}»."
+        return payload, summary
+
+    if action == "appointment_create":
+        prospect = _resolve_prospect(tdb, tenant_id, args)
+        start = _parse_assistant_datetime(args.get("start_at"))
+        try:
+            duration = min(max(int(args.get("duration_minutes") or 60), 15), 480)
+        except (TypeError, ValueError):
+            duration = 60
+        payload = {
+            "prospect_id": prospect.id,
+            "prospect_name": prospect.full_name,
+            "start_at": start.isoformat(),
+            "duration_minutes": duration,
+            "address": str(args.get("address") or "").strip()[:255] or None,
+            "phone": str(args.get("phone") or "").strip()[:40] or None,
+            "observation": str(args.get("observation") or "").strip()[:500] or None,
+        }
+        summary = f"Cita con «{prospect.full_name}» el {_fmt_local(start)} ({duration} min)."
+        return payload, summary
+
+    if action == "loan_update":
+        loan = _get_tenant_loan(tdb, tenant_id, args.get("loan_id"))
+        payload: dict = {"loan_id": loan.id}
+        changes = []
+        if str(args.get("seller") or "").strip():
+            payload["seller"] = str(args["seller"]).strip()[:120]
+            changes.append(f"vendedor → {payload['seller']}")
+        if str(args.get("phone") or "").strip():
+            payload["phone"] = str(args["phone"]).strip()[:40]
+            changes.append(f"teléfono → {payload['phone']}")
+        if str(args.get("due_date") or "").strip():
+            try:
+                due = date.fromisoformat(str(args["due_date"]).strip())
+            except ValueError:
+                raise HTTPException(status_code=400, detail="La fecha de vencimiento debe ser AAAA-MM-DD")
+            payload["due_date"] = due.isoformat()
+            changes.append(f"vence → {due.strftime('%d/%m/%Y')}")
+        if args.get("note") is not None and str(args.get("note")).strip():
+            payload["note"] = str(args["note"]).strip()[:1000]
+            changes.append("nota actualizada")
+        if not changes:
+            raise HTTPException(status_code=400, detail="Indica qué cambiar del préstamo")
+        return payload, f"Actualizar préstamo #{loan.id} de «{loan.seller}»: " + ", ".join(changes) + "."
+
+    if action == "loan_return":
+        loan = _get_tenant_loan(tdb, tenant_id, args.get("loan_id"))
+        item = _match_loan_item(tdb, loan, args.get("product_code"))
+        qty = _check_qty(args.get("quantity"), allow_zero=False)
+        if qty > item.pending:
+            raise HTTPException(status_code=400, detail=f"Solo quedan {item.pending} u. pendientes de «{item.product_name}»")
+        slot = _check_slot(args.get("slot"))
+        payload = {"loan_id": loan.id, "item_id": item.id, "quantity": qty, "location": names[slot - 1]}
+        summary = f"Devolver {qty} u. de «{item.product_name}» del préstamo #{loan.id} ({loan.seller}) a «{names[slot - 1]}»."
+        return payload, summary
+
+    if action == "loan_close":
+        loan = _get_tenant_loan(tdb, tenant_id, args.get("loan_id"))
+        pending = [i for i in loan.items if i.pending > 0]
+        if not pending:
+            raise HTTPException(status_code=400, detail=f"El préstamo #{loan.id} no tiene nada pendiente")
+        slot = _check_slot(args.get("slot"))
+        total = sum(i.pending for i in pending)
+        payload = {"loan_id": loan.id, "location": names[slot - 1]}
+        summary = (
+            f"Cerrar préstamo #{loan.id} ({loan.seller}): devolver {total} u. pendientes "
+            f"de {len(pending)} producto(s) a «{names[slot - 1]}»."
+        )
+        return payload, summary
+
+    if action == "create_prospect":
+        name = str(args.get("full_name") or "").strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Indica el nombre del prospecto")
+        payload = {
+            "full_name": name[:200],
+            "phone": str(args.get("phone") or "").strip()[:40] or None,
+            "occupation": str(args.get("occupation") or "").strip()[:120] or None,
+            "notes": str(args.get("notes") or "").strip()[:500] or None,
+        }
+        summary = f"Crear prospecto «{payload['full_name']}»" + (f" (tel. {payload['phone']})" if payload["phone"] else "") + "."
+        return payload, summary
+
+    raise HTTPException(status_code=400, detail="Acción no soportada")
+
+
+def _parse_assistant_datetime(value) -> datetime:
+    """ISO 8601 -> UTC naive. Sin zona horaria se asume la del cliente (UTC-4)."""
+    try:
+        dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="La fecha y hora deben tener formato AAAA-MM-DDTHH:MM")
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=ASSISTANT_TZ)
+    return dt.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _propose_action(tdb: Session, tenant_id: int, action: str, args: dict, user: User) -> dict:
+    try:
+        payload, summary = _describe_action(tdb, tenant_id, action, args or {})
+    except HTTPException as exc:
+        return {"error": exc.detail}
+    act = AssistantPendingAction(
+        tenant_id=tenant_id,
+        user_id=user.id,
+        action=action,
+        payload=json.dumps(payload, ensure_ascii=False, default=str),
+        summary=summary,
+        status="pending",
+    )
+    tdb.add(act)
+    tdb.commit()
+    tdb.refresh(act)
+    bucket = _NEW_ACTIONS.get()
+    if bucket is not None:
+        bucket.append({"id": act.id, "action": action, "summary": summary})
+    return {
+        "status": "pending_confirmation",
+        "action_id": act.id,
+        "summary": summary,
+        "instruction": (
+            "La acción NO se ha ejecutado. Muestra el resumen al usuario y pídele que la "
+            "confirme con el botón de confirmación."
+        ),
+    }
+
+
+def _execute_action(tdb: Session, user: User, act: AssistantPendingAction) -> str:
+    """Ejecuta una propuesta confirmada, con las mismas reglas de las rutas."""
+    p = json.loads(act.payload)
+    tenant_id = act.tenant_id
+    names = _slot_names_for(tdb, tenant_id)
+
+    if act.action == "stock_change":
+        prod = tdb.query(Product).filter(Product.id == p["product_id"], Product.tenant_id == tenant_id).first()
+        if prod is None:
+            raise HTTPException(status_code=404, detail="El producto ya no existe")
+        quantities = loc_utils.slot_quantities(tdb, prod)
+        idx = p["slot"] - 1
+        new = quantities[idx] + p["quantity"] if p["mode"] == "add" else p["quantity"]
+        if new < 0:
+            raise HTTPException(status_code=400, detail="El resultado quedaría negativo")
+        quantities[idx] = new
+        loc_utils.set_slot_quantities(tdb, prod, quantities)
+        record_audit(
+            tdb, action="AJUSTE_STOCK_ASISTENTE", user_id=user.id, tenant_id=tenant_id,
+            detail=f"'{prod.name}' en '{names[idx]}': {'suma' if p['mode'] == 'add' else 'reemplazo'} "
+                   f"de {p['quantity']} u. (resultado {new}) vía asistente",
+            product_name=prod.name, quantity=p["quantity"],
+        )
+        tdb.commit()
+        return f"Listo. «{prod.name}» quedó con {new} u. en «{names[idx]}»."
+
+    if act.action == "product_create":
+        stock = [0, 0, 0]
+        stock[p["slot"] - 1] = p["quantity"]
+        data = ProductCreate(
+            code=p["code"], name=p["name"], purchase_price=p["purchase_price"],
+            sale_price=p["sale_price"], condition=p["condition"], stock_slots=stock,
+        )
+        products_router.create_product(data=data, db=tdb, user=user)
+        return f"Producto «{p['name']}» creado con {p['quantity']} u. en «{names[p['slot'] - 1]}»."
+
+    if act.action == "appointment_create":
+        start = datetime.fromisoformat(p["start_at"])
+        data = AppointmentCreate(
+            prospect_id=p["prospect_id"],
+            start_at=start,
+            end_at=start + timedelta(minutes=p["duration_minutes"]),
+            address=p.get("address"),
+            phone=p.get("phone"),
+            observation=p.get("observation"),
+        )
+        appointments_router.create_appointment(data=data, db=tdb, user=user)
+        return f"Cita creada con «{p['prospect_name']}» el {_fmt_local(start)}."
+
+    if act.action == "loan_update":
+        kwargs = {k: p[k] for k in ("seller", "phone", "note") if k in p}
+        if "due_date" in p:
+            kwargs["due_date"] = date.fromisoformat(p["due_date"])
+        loans_router.update_loan(loan_id=p["loan_id"], data=LoanUpdate(**kwargs), db=tdb, user=user)
+        return f"Préstamo #{p['loan_id']} actualizado."
+
+    if act.action == "loan_return":
+        loans_router.return_loan(
+            loan_id=p["loan_id"],
+            data=LoanReturn(item_id=p["item_id"], returned_qty=p["quantity"], location_in=p["location"]),
+            db=tdb, user=user,
+        )
+        return f"Devueltas {p['quantity']} u. del préstamo #{p['loan_id']} a «{p['location']}»."
+
+    if act.action == "loan_close":
+        loan = _get_tenant_loan(tdb, tenant_id, p["loan_id"])
+        returned = 0
+        for item in list(loan.items):
+            if item.pending > 0:
+                qty = item.pending
+                loans_router.return_loan(
+                    loan_id=loan.id,
+                    data=LoanReturn(item_id=item.id, returned_qty=qty, location_in=p["location"]),
+                    db=tdb, user=user,
+                )
+                returned += qty
+        return f"Préstamo #{loan.id} cerrado: {returned} u. devueltas a «{p['location']}»."
+
+    if act.action == "create_prospect":
+        result = _tool_create_prospect(tdb, tenant_id, p, user)
+        return f"Prospecto «{p['full_name']}» creado (id {result['id']})."
+
+    raise HTTPException(status_code=400, detail="Acción no soportada")
+
+
 _PUBLIC_CHAT: ContextVar[bool] = ContextVar("assistant_public_chat", default=False)
 _WRITE_TOOLS = {"create_prospect"}
 
 
 def _run_tool(tdb: Session, tenant_id: int, name: str, args: dict, user: User, pdb: Session | None = None) -> str:
-    if name in _WRITE_TOOLS and _PUBLIC_CHAT.get():
+    if (name in _WRITE_TOOLS or name.startswith("propose_")) and _PUBLIC_CHAT.get():
         return json.dumps({"error": "Esta acción no está disponible desde el enlace público."}, ensure_ascii=False)
     try:
         if name == "get_sales_report":
@@ -1146,8 +1665,8 @@ def _run_tool(tdb: Session, tenant_id: int, name: str, args: dict, user: User, p
             result = _tool_search_prospects(tdb, tenant_id, args or {})
         elif name == "list_appointments":
             result = _tool_list_appointments(tdb, tenant_id, args or {})
-        elif name == "create_prospect":
-            result = _tool_create_prospect(tdb, tenant_id, args or {}, user)
+        elif name in _PROPOSE_MAP:
+            result = _propose_action(tdb, tenant_id, _PROPOSE_MAP[name], args or {}, user)
         elif name == "search_products":
             result = _tool_search_products(tdb, tenant_id, args or {})
         elif name == "get_prospect_detail":
@@ -1342,13 +1861,24 @@ def assistant_chat(
         raise HTTPException(status_code=400, detail="El último mensaje debe ser del usuario")
     messages = [{"role": m["role"], "content": m["content"]} for m in history]
 
-    if provider == "openai":
-        reply = _chat_openai(api_key, model, system, messages, tdb, user.tenant_id, user, db)
-    elif provider == "gemini":
-        reply = _chat_gemini(api_key, model, system, messages, tdb, user.tenant_id, user, db)
-    else:
-        reply = _chat_anthropic(api_key, model, system, messages, tdb, user.tenant_id, user, db)
-    return {"reply": reply, "model": model, "provider": provider}
+    names = _slot_names_for(tdb, user.tenant_id)
+    system += (
+        "\n\nAlmacenes del cliente: "
+        + "; ".join(f"{i + 1} = {n}" for i, n in enumerate(names))
+        + ". Al pedir el almacén, usa estos nombres."
+    )
+    bucket: list = []
+    token = _NEW_ACTIONS.set(bucket)
+    try:
+        if provider == "openai":
+            reply = _chat_openai(api_key, model, system, messages, tdb, user.tenant_id, user, db)
+        elif provider == "gemini":
+            reply = _chat_gemini(api_key, model, system, messages, tdb, user.tenant_id, user, db)
+        else:
+            reply = _chat_anthropic(api_key, model, system, messages, tdb, user.tenant_id, user, db)
+    finally:
+        _NEW_ACTIONS.reset(token)
+    return {"reply": reply, "model": model, "provider": provider, "pending_actions": bucket}
 
 
 # ===================== ENLACES PÚBLICOS DEL ASISTENTE =====================
@@ -1357,6 +1887,66 @@ def assistant_chat(
 # por dispositivo, el primer equipo que lo abre queda "pending" hasta que el
 # administrador lo aprueba. El chat público NO usa sesión: las herramientas
 # se ejecutan con la sesión del tenant y el actor es el creador del enlace.
+
+def _load_pending_action(tdb: Session, user: User, action_id: int) -> AssistantPendingAction:
+    act = (
+        tdb.query(AssistantPendingAction)
+        .filter(AssistantPendingAction.id == action_id, AssistantPendingAction.tenant_id == user.tenant_id)
+        .first()
+    )
+    if act is None:
+        raise HTTPException(status_code=404, detail="Acción no encontrada")
+    if act.user_id != user.id:
+        raise HTTPException(status_code=403, detail="Solo quien pidió la acción puede confirmarla")
+    if act.status != "pending":
+        raise HTTPException(status_code=400, detail="Esta propuesta ya no está pendiente")
+    return act
+
+
+def _mark_action(tdb: Session, action_id: int, status: str, text: str) -> None:
+    act = tdb.get(AssistantPendingAction, action_id)
+    if act is None:
+        return
+    act.status = status
+    act.result = text[:2000]
+    act.resolved_at = datetime.utcnow()
+    tdb.commit()
+
+
+@router.post("/actions/{action_id}/confirm")
+def confirm_assistant_action(
+    action_id: int,
+    tdb: Session = Depends(get_tenant_db),
+    user: User = Depends(get_current_user),
+):
+    act = _load_pending_action(tdb, user, action_id)
+    if datetime.utcnow() - act.created_at > ACTION_TTL:
+        _mark_action(tdb, action_id, "expired", "Venció sin confirmar")
+        raise HTTPException(status_code=400, detail="La propuesta venció. Pide de nuevo la acción.")
+    try:
+        message = _execute_action(tdb, user, act)
+    except HTTPException as exc:
+        tdb.rollback()
+        _mark_action(tdb, action_id, "failed", str(exc.detail))
+        raise
+    except Exception as exc:
+        tdb.rollback()
+        _mark_action(tdb, action_id, "failed", str(exc))
+        raise HTTPException(status_code=400, detail=f"No se pudo ejecutar: {exc}")
+    _mark_action(tdb, action_id, "done", message)
+    return {"ok": True, "message": message}
+
+
+@router.post("/actions/{action_id}/cancel")
+def cancel_assistant_action(
+    action_id: int,
+    tdb: Session = Depends(get_tenant_db),
+    user: User = Depends(get_current_user),
+):
+    _load_pending_action(tdb, user, action_id)
+    _mark_action(tdb, action_id, "cancelled", "Cancelada por el usuario")
+    return {"ok": True}
+
 
 ASSISTANT_LINK_LIMIT = 200
 

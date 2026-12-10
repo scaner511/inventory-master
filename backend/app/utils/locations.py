@@ -16,9 +16,9 @@ from app.models import Product, ProductStockLocation
 SLOT_COUNT = 3
 
 
-def slot_names(db: Session) -> list[str]:
+def slot_names(db: Session, tenant_id: int | None = None) -> list[str]:
     """Devuelve los 3 nombres de almacenes del cliente (con defaults)."""
-    setting = get_or_create_settings(db)
+    setting = get_or_create_settings(db, tenant_id)
     names = [
         (setting.warehouse1_name or "").strip() or "Almacén Principal",
         (setting.warehouse2_name or "").strip() or "Vehículo",
@@ -39,7 +39,7 @@ def rows_for(session: Session, product: Product) -> list[ProductStockLocation]:
 def sync_location_names(session: Session, product: Product) -> None:
     """Renombra las filas de ubicación si el admin cambió los nombres de los
     almacenes. Mantiene las cantidades. Crea las que falten."""
-    names = slot_names(session)
+    names = slot_names(session, product.tenant_id)
     rows = rows_for(session, product)
     # Indexar filas existentes por posición (orden de creación).
     # Si hay menos de 3 filas, completar.
@@ -70,7 +70,7 @@ def ensure_seed(session: Session, product: Product) -> None:
     session.flush()
     rows = rows_for(session, product)
     if not rows:
-        names = slot_names(session)
+        names = slot_names(session, product.tenant_id)
         session.add(
             ProductStockLocation(
                 tenant_id=product.tenant_id,
@@ -91,7 +91,7 @@ def ensure_seed(session: Session, product: Product) -> None:
         session.flush()
         return
     # Completar si faltan slots.
-    names = slot_names(session)
+    names = slot_names(session, product.tenant_id)
     if len(rows) < SLOT_COUNT:
         for i in range(len(rows), SLOT_COUNT):
             session.add(
@@ -141,7 +141,7 @@ def set_slot_quantities(session: Session, product: Product, quantities: list[int
 
     Devuelve el stock total resultante.
     """
-    names = slot_names(session)
+    names = slot_names(session, product.tenant_id)
     ensure_seed(session, product)
     rows = rows_for(session, product)
     total = 0
@@ -180,7 +180,7 @@ def adjust_quantity(session: Session, product: Product, slot: int, delta: int) -
     row.quantity = max((row.quantity or 0) + delta, 0)
 
 
-def slot_index_for_name(session: Session, name: str | None) -> int | None:
+def slot_index_for_name(session: Session, name: str | None, tenant_id: int | None = None) -> int | None:
     """Devuelve el slot (1-3) que corresponde al nombre de un almacén.
 
     Comparación case-insensitive. Devuelve None si no coincide con
@@ -189,7 +189,7 @@ def slot_index_for_name(session: Session, name: str | None) -> int | None:
     if not name:
         return None
     target = name.strip().lower()
-    for i, n in enumerate(slot_names(session)):
+    for i, n in enumerate(slot_names(session, tenant_id)):
         if n.strip().lower() == target:
             return i + 1
     return None
@@ -204,7 +204,7 @@ def set_locations(session: Session, product: Product, locations: list[dict]) -> 
     Devuelve el stock total resultante.
     """
     ensure_seed(session, product)
-    names = [n.strip().lower() for n in slot_names(session)]
+    names = [n.strip().lower() for n in slot_names(session, product.tenant_id)]
     slot_qty = [0, 0, 0]
     first_name = ""
     for loc in locations:
@@ -236,6 +236,6 @@ def subtract_from_slot(session: Session, product: Product, slot: int, qty: int) 
 
 
 def to_dict_list(session: Session, product: Product) -> list[dict]:
-    names = slot_names(session)
+    names = slot_names(session, product.tenant_id)
     qs = slot_quantities(session, product)
     return [{"location": names[i], "quantity": qs[i]} for i in range(SLOT_COUNT)]

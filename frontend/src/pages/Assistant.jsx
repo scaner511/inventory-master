@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import {
   approveAssistantLink,
   assistantChat,
+  cancelAssistantAction,
+  confirmAssistantAction,
   createAssistantLink,
   deleteAssistantLink,
   getAssistantStatus,
@@ -246,6 +248,32 @@ export default function Assistant() {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [messages, sending])
 
+  function setActionState(msgIndex, actionId, patch) {
+    setMessages((prev) =>
+      prev.map((m, i) =>
+        i === msgIndex
+          ? { ...m, actions: (m.actions || []).map((a) => (a.id === actionId ? { ...a, ...patch } : a)) }
+          : m,
+      ),
+    )
+  }
+
+  async function resolveAction(msgIndex, action, confirm) {
+    setActionState(msgIndex, action.id, { state: 'working' })
+    try {
+      if (confirm) {
+        const res = await confirmAssistantAction(action.id)
+        setActionState(msgIndex, action.id, { state: 'done', result: res.message })
+      } else {
+        await cancelAssistantAction(action.id)
+        setActionState(msgIndex, action.id, { state: 'cancelled', result: 'Cancelada' })
+      }
+    } catch (err) {
+      const detail = err?.response?.data?.detail || 'No se pudo completar la acción'
+      setActionState(msgIndex, action.id, { state: 'error', result: detail })
+    }
+  }
+
   async function send(text) {
     const content = (text ?? input).trim()
     if (!content || sending) return
@@ -255,7 +283,8 @@ export default function Assistant() {
     setSending(true)
     try {
       const res = await assistantChat(next)
-      setMessages([...next, { role: 'assistant', content: res.reply }])
+      const actions = (res.pending_actions || []).map((a) => ({ ...a, state: 'pending' }))
+      setMessages([...next, { role: 'assistant', content: res.reply, actions }])
     } catch (err) {
       const detail = err?.response?.data?.detail || 'No se pudo obtener respuesta del asistente'
       setMessages([...next, { role: 'assistant', content: `⚠️ ${detail}` }])
@@ -347,6 +376,36 @@ export default function Assistant() {
             >
               {m.content}
             </div>
+            {m.role === 'assistant' && m.actions?.length > 0 && (
+              <div className="mt-2 w-full max-w-[85%] space-y-2">
+                {m.actions.map((a) => (
+                  <div key={a.id} className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-3 text-sm">
+                    <p className="font-semibold text-amber-300">Confirmar acción</p>
+                    <p className="mt-1 text-slate-200">{a.summary}</p>
+                    {a.state === 'pending' && (
+                      <div className="mt-3 flex gap-2">
+                        <button
+                          onClick={() => resolveAction(i, a, true)}
+                          className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                        >
+                          Confirmar
+                        </button>
+                        <button
+                          onClick={() => resolveAction(i, a, false)}
+                          className="rounded-lg bg-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:text-white"
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    )}
+                    {a.state === 'working' && <p className="mt-2 text-xs text-slate-400">Procesando…</p>}
+                    {a.state === 'done' && <p className="mt-2 text-xs text-emerald-300">✓ {a.result}</p>}
+                    {a.state === 'cancelled' && <p className="mt-2 text-xs text-slate-500">Cancelada</p>}
+                    {a.state === 'error' && <p className="mt-2 text-xs text-red-300">✕ {a.result}</p>}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         ))}
 

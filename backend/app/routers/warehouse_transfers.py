@@ -62,7 +62,7 @@ def create_transfer(
     if not data.items:
         raise HTTPException(status_code=400, detail="Debe incluir al menos un producto")
 
-    names = slot_names(db)
+    names = slot_names(db, user.tenant_id)
     from_name = names[data.from_slot - 1]
     to_name = names[data.to_slot - 1]
 

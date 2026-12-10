@@ -1099,3 +1099,24 @@ class CaptureConfig(BaseBusiness):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, onupdate=datetime.utcnow
     )
+
+class AssistantPendingAction(BaseBusiness):
+    """Acción propuesta por el asistente IA que espera la confirmación del usuario.
+
+    El agente nunca escribe directamente: crea una propuesta y solo se ejecuta
+    cuando el mismo usuario la confirma desde la aplicación.
+    """
+
+    __tablename__ = "assistant_pending_actions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    tenant_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    user_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    action: Mapped[str] = mapped_column(String(60))
+    payload: Mapped[str] = mapped_column(Text)
+    summary: Mapped[str] = mapped_column(Text)
+    # pending | done | cancelled | failed | expired
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    result: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
