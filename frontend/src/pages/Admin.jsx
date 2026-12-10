@@ -1086,8 +1086,21 @@ const CALCULATOR_EXPIRY_OPTIONS = [
   { value: '365', label: '365 días' },
 ]
 
+function isLinkExpired(link) {
+  return !!link?.expires_at && new Date(link.expires_at).getTime() <= Date.now()
+}
+
+function linkExpiryText(link) {
+  if (!link?.expires_at) return 'Este enlace no expira hasta que lo revoques.'
+  const ms = new Date(link.expires_at).getTime() - Date.now()
+  const days = Math.ceil(ms / 86400000)
+  if (days < 0) return `Venció hace ${Math.abs(days)} día${Math.abs(days) === 1 ? '' : 's'} — el acceso ya está cortado.`
+  if (days === 0) return 'Vence hoy — el acceso se cortará al final del día.'
+  return `Vence en ${days} día${days === 1 ? '' : 's'} (${formatCalculatorDate(link.expires_at)}).`
+}
+
 function initialExpiryValue(link) {
-  if (!link?.expires_at) return ''
+  if (!link?.expires_at || isLinkExpired(link)) return ''
   const daysLeft = Math.ceil((new Date(link.expires_at) - Date.now()) / 86400000)
   return daysLeft >= 1 && daysLeft <= 365 ? String(daysLeft) : ''
 }
@@ -1150,10 +1163,8 @@ function LinkExpirationEditor({ link, onSaved }) {
 
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <span className="text-xs text-slate-500">
-        {link.expires_at
-          ? `Vence: ${formatCalculatorDate(link.expires_at)}`
-          : 'Este enlace no expira hasta que lo revoques.'}
+      <span className={`text-xs ${isLinkExpired(link) ? 'font-semibold text-red-400' : 'text-slate-500'}`}>
+        {linkExpiryText(link)}
       </span>
       <Select
         value={value}
@@ -1400,10 +1411,13 @@ export function CalculatorTab() {
       ) : (
         <div className="space-y-3">
           {data.links.map((link) => {
-            const badge = CALCULATOR_LINK_STATUS[link.status] || {
-              label: link.status,
-              className: 'bg-slate-500/10 text-slate-300',
-            }
+            const expired = isLinkExpired(link)
+            const badge = expired && link.status !== 'revoked'
+              ? { label: 'Vencido', className: 'bg-red-500/15 text-red-300' }
+              : CALCULATOR_LINK_STATUS[link.status] || {
+                  label: link.status,
+                  className: 'bg-slate-500/10 text-slate-300',
+                }
             const url = calculatorUrlFor(link)
             const isBusy = (kind) => busy === `${kind}:${link.id}`
 
