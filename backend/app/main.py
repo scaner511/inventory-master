@@ -999,6 +999,8 @@ def schedule_backup_job() -> None:
 
 
 def _run_scheduled_backup() -> None:
+    from app.services import backup as backup_service
+
     db: Session = SessionLocal()
     try:
         # Plataforma + una copia por CADA cliente (bases separadas).

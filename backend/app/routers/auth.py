@@ -2,7 +2,7 @@
 import secrets
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.config import settings
@@ -44,16 +44,42 @@ def _session_window() -> timedelta:
     return timedelta(minutes=settings.active_session_idle_minutes)
 
 
+_LOGIN_MAX_FAILS = 10
+_LOGIN_WINDOW = timedelta(minutes=15)
+_login_failures: dict[tuple[str, str], list[datetime]] = {}
+
+
+def _login_key(request: Request, uname: str) -> tuple[str, str]:
+    forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    ip = forwarded or (request.client.host if request.client else "")
+    return (uname.lower(), ip)
+
+
+def _login_blocked(key: tuple[str, str]) -> bool:
+    now = datetime.utcnow()
+    fails = [t for t in _login_failures.get(key, []) if now - t < _LOGIN_WINDOW]
+    _login_failures[key] = fails
+    return len(fails) >= _LOGIN_MAX_FAILS
+
+
 @router.post("/login", response_model=TokenResponse)
-def login(data: LoginRequest, db: Session = Depends(get_db)):
+def login(data: LoginRequest, request: Request, db: Session = Depends(get_db)):
     uname = data.username.strip()
+    key = _login_key(request, uname)
+    if _login_blocked(key):
+        raise HTTPException(
+            status_code=429,
+            detail="Demasiados intentos fallidos. Espera 15 minutos e inténtalo de nuevo.",
+        )
     user = (
         db.query(User)
         .filter((User.username == uname) | (User.email == uname))
         .first()
     )
     if not user or not user.is_active or not verify_password(data.password, user.password_hash):
+        _login_failures.setdefault(key, []).append(datetime.utcnow())
         raise HTTPException(status_code=401, detail="Usuario o contraseña incorrectos")
+    _login_failures.pop(key, None)
 
     # Sesión única con reemplazo: un inicio de sesión nuevo SIEMPRE gana y
     # cierra automáticamente la sesión anterior (su token queda inválido al

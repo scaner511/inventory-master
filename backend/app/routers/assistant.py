@@ -13,6 +13,7 @@ las llamadas a Anthropic se hacen aquí, por lo que no se expone en
 """
 import json
 import time
+from contextvars import ContextVar
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1128,7 +1129,13 @@ def _tool_list_visit_events(tdb: Session, tenant_id: int, args: dict) -> dict:
     ]
 
 
+_PUBLIC_CHAT: ContextVar[bool] = ContextVar("assistant_public_chat", default=False)
+_WRITE_TOOLS = {"create_prospect"}
+
+
 def _run_tool(tdb: Session, tenant_id: int, name: str, args: dict, user: User, pdb: Session | None = None) -> str:
+    if name in _WRITE_TOOLS and _PUBLIC_CHAT.get():
+        return json.dumps({"error": "Esta acción no está disponible desde el enlace público."}, ensure_ascii=False)
     try:
         if name == "get_sales_report":
             result = _tool_get_sales_report(tdb, tenant_id, args or {}, user.id, user.role)
@@ -1695,12 +1702,16 @@ def assistant_public_chat(token: str, data: AssistantPublicChatIn, db: Session =
         actor_id = link.created_by
         actor = db.get(User, actor_id) if actor_id else None
         user_ctx = actor or types.SimpleNamespace(id=None, role="user", tenant_id=tenant.id)
-        if provider == "openai":
-            reply = _chat_openai(api_key, model, system, messages, tdb, tenant.id, user_ctx, db)
-        elif provider == "gemini":
-            reply = _chat_gemini(api_key, model, system, messages, tdb, tenant.id, user_ctx, db)
-        else:
-            reply = _chat_anthropic(api_key, model, system, messages, tdb, tenant.id, user_ctx, db)
+        token = _PUBLIC_CHAT.set(True)
+        try:
+            if provider == "openai":
+                reply = _chat_openai(api_key, model, system, messages, tdb, tenant.id, user_ctx, db)
+            elif provider == "gemini":
+                reply = _chat_gemini(api_key, model, system, messages, tdb, tenant.id, user_ctx, db)
+            else:
+                reply = _chat_anthropic(api_key, model, system, messages, tdb, tenant.id, user_ctx, db)
+        finally:
+            _PUBLIC_CHAT.reset(token)
         return {"reply": reply, "model": model, "provider": provider, "tenant_name": tenant.name}
     finally:
         tdb.close()
