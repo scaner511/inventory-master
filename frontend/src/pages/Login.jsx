@@ -95,17 +95,28 @@ export default function Login() {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-[#050a18] via-[#0b1220] to-[#111c33] p-4">
+    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[#050a18] bg-gradient-to-br from-[#050a18] via-[#0b1220] to-[#111c33] p-4">
+      <style>{`@keyframes im-glow { 0%,100% { opacity: .35 } 50% { opacity: .75 } }`}</style>
+      <div
+        className="pointer-events-none absolute left-1/2 top-1/3 h-[480px] w-[480px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-blue-600/20 blur-3xl"
+        style={{ animation: 'im-glow 3s ease-in-out infinite' }}
+      />
       {intro && <IntroSplash onDone={() => setIntro(false)} />}
-      <div className="w-full max-w-md">
+      <div className="relative w-full max-w-md">
         <div className="mb-8 text-center">
           <img
             src="/favicon.png"
             alt="Inventory Master OS"
             className="mx-auto mb-4 h-42 w-42 rounded-2xl border border-slate-700 bg-white object-contain p-2 shadow-2xl"
           />
-          <h1 className="text-2xl font-extrabold text-white">Inventory Master OS</h1>
-          <p className="mt-1 text-sm text-slate-400">Control Total de Inventario y Préstamos</p>
+          <h1
+            className="text-2xl font-extrabold uppercase text-white sm:text-3xl"
+            style={{ letterSpacing: '.18em' }}
+          >
+            Inventory Master OS
+          </h1>
+          <div className="mx-auto mt-3 h-px w-56 bg-gradient-to-r from-transparent via-blue-400 to-transparent" />
+          <p className="mt-3 text-sm tracking-wide text-slate-300">Control total de inventario y préstamos</p>
         </div>
 
         <form
