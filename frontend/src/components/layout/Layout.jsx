@@ -22,6 +22,16 @@ const NAV = [
   { to: '/superadmin', label: 'Super Admin', icon: 'M9 12l2 2 4-4m5.6-2.6A9 9 0 1112 3a9 9 0 018.6 6.4z', superadminOnly: true },
 ]
 
+function setFavicon(href) {
+  let link = document.querySelector("link[rel='icon']")
+  if (!link) {
+    link = document.createElement('link')
+    link.rel = 'icon'
+    document.head.appendChild(link)
+  }
+  link.href = href
+}
+
 export function roleLabel(role) {
   if (role === 'superadmin') return 'Super Admin'
   if (role === 'admin') return 'Administrador'
@@ -39,11 +49,18 @@ export default function Layout() {
       try {
         const s = await getSettings()
         if (cancelled) return
+        document.title = s?.company_name
+          ? `${s.company_name} · Inventory Master OS`
+          : 'Inventory Master OS'
         if (s?.has_logo) {
           const url = await getLogoUrl()
-          if (!cancelled) setLogoUrl(url)
+          if (!cancelled) {
+            setLogoUrl(url)
+            setFavicon(url)
+          }
         } else {
           setLogoUrl(null)
+          setFavicon('/favicon.png')
         }
       } catch {
         if (!cancelled) setLogoUrl(null)
