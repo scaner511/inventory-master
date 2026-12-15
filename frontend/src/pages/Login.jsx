@@ -3,6 +3,7 @@ import { useNavigate, Navigate } from 'react-router-dom'
 import toast from 'react-hot-toast'
 import { useAuth } from '../context/AuthContext.jsx'
 import { forgotPassword, resetPassword } from '../api/auth.js'
+import IntroSplash from '../components/IntroSplash.jsx'
 import Modal from '../components/ui/Modal.jsx'
 import { Button, Field, Input } from '../components/ui/Form.jsx'
 
@@ -25,6 +26,15 @@ export default function Login() {
   const [resetToken, setResetToken] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [recoveryLoading, setRecoveryLoading] = useState(false)
+  const [intro, setIntro] = useState(() => {
+    try {
+      if (sessionStorage.getItem('im_intro_seen')) return false
+      sessionStorage.setItem('im_intro_seen', '1')
+      return true
+    } catch {
+      return false
+    }
+  })
 
   useEffect(() => {
     if (user) navigate('/', { replace: true })
@@ -86,6 +96,7 @@ export default function Login() {
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-[#050a18] via-[#0b1220] to-[#111c33] p-4">
+      {intro && <IntroSplash onDone={() => setIntro(false)} />}
       <div className="w-full max-w-md">
         <div className="mb-8 text-center">
           <img
