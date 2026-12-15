@@ -110,8 +110,8 @@ export default function Login() {
             className="mx-auto mb-4 h-42 w-42 rounded-2xl border border-slate-700 bg-white object-contain p-2 shadow-2xl"
           />
           <h1
-            className="text-2xl font-extrabold uppercase text-white sm:text-3xl"
-            style={{ letterSpacing: '.18em' }}
+            className="whitespace-nowrap text-xl font-extrabold uppercase text-white sm:text-2xl"
+            style={{ letterSpacing: '.14em' }}
           >
             Inventory Master OS
           </h1>
