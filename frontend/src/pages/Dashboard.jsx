@@ -1,3 +1,4 @@
+import { SkeletonCards } from '../components/ui/Skeleton.jsx'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
@@ -26,11 +27,7 @@ export default function Dashboard() {
   }, [])
 
   if (!data) {
-    return (
-      <div className="flex h-64 items-center justify-center">
-        <div className="h-10 w-10 animate-spin rounded-full border-4 border-blue-500 border-t-transparent" />
-      </div>
-    )
+    return <SkeletonCards count={3} />
   }
 
   const chartData = data.top_products.map((p) => ({

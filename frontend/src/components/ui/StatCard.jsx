@@ -7,7 +7,7 @@ export default function StatCard({ title, value, subtitle, icon, accent = 'text-
         <div>
           <p className="text-sm font-medium text-slate-400">{title}</p>
           <p className={`mt-2 text-3xl font-extrabold ${accent}`}>{value}</p>
-          {subtitle && <p className="mt-1 text-xs text-slate-500">{subtitle}</p>}
+          {subtitle && <p className="mt-1 text-xs text-slate-400">{subtitle}</p>}
         </div>
         <div className={`rounded-xl bg-gradient-to-br ${bg} p-3 text-2xl`}>{icon}</div>
       </div>

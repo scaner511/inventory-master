@@ -96,7 +96,7 @@ export default function Layout() {
             )}
             <div className="hidden text-right sm:block">
               <p className="text-sm font-semibold text-slate-200">{user?.username}</p>
-              <p className="text-xs capitalize text-slate-400">
+              <p className="text-xs capitalize text-slate-300">
                 {roleLabel(user?.role)}
                 {user?.tenant_name ? ` · ${user.tenant_name}` : ''}
               </p>
@@ -131,8 +131,8 @@ function SidebarContent({ user, logoUrl, onNavigate }) {
             📦
           </div>
         )}
-        <p className="mt-1 text-[11px] font-bold text-slate-100">{user?.username}</p>
-        <span className="rounded-full bg-blue-500/10 px-2 py-0 text-[9px] font-semibold text-blue-400">
+        <p className="mt-1 text-[13px] font-bold text-slate-100">{user?.username}</p>
+        <span className="rounded-full bg-blue-500/10 px-2 py-0 text-[11px] font-semibold text-blue-400">
           {roleLabel(user?.role)}
         </span>
       </div>
@@ -154,14 +154,14 @@ function SidebarContent({ user, logoUrl, onNavigate }) {
             end={item.to === '/' || item.to === '/captacion'}
             onClick={onNavigate}
             className={({ isActive }) =>
-              `flex items-center gap-2 rounded-md px-2 py-[7px] text-[10px] font-medium leading-tight transition ${
+              `flex items-center gap-2 rounded-md px-2 py-2 text-[12px] font-medium leading-snug transition ${
                 isActive
                   ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/20'
                   : 'text-slate-300 hover:bg-slate-800 hover:text-white'
               }`
             }
           >
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
               <path d={item.icon} />
             </svg>
             {item.label}

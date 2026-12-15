@@ -20,6 +20,16 @@ const PROVIDER_LABELS = {
   gemini: 'Gemini',
 }
 
+const ACTION_ICONS = {
+  stock_change: '📦',
+  product_create: '➕',
+  appointment_create: '📅',
+  loan_update: '✏️',
+  loan_return: '↩️',
+  loan_close: '🔒',
+  create_prospect: '👤',
+}
+
 const SUGGESTIONS = [
   '¿Cómo van las ventas de este mes?',
   '¿Qué productos tienen el stock más bajo?',
@@ -380,7 +390,9 @@ export default function Assistant() {
               <div className="mt-2 w-full max-w-[85%] space-y-2">
                 {m.actions.map((a) => (
                   <div key={a.id} className="rounded-xl border border-amber-500/40 bg-amber-500/5 p-3 text-sm">
-                    <p className="font-semibold text-amber-300">Confirmar acción</p>
+                    <p className="font-semibold text-amber-300">
+                      {ACTION_ICONS[a.action] || '⚡'} Confirmar acción
+                    </p>
                     <p className="mt-1 text-slate-200">{a.summary}</p>
                     {a.state === 'pending' && (
                       <div className="mt-3 flex gap-2">

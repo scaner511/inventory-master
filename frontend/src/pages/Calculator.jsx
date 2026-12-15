@@ -633,7 +633,19 @@ export default function Calculator({ storageKey = 'masterCalculadora', extraProd
   }
 
   return (
-    <div className="max-w-4xl mx-auto space-y-6">
+    <div className="max-w-4xl mx-auto space-y-6 pb-28 md:pb-0">
+      <div className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-700 bg-slate-900/95 px-4 py-3 backdrop-blur md:hidden">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <p className="text-xs text-slate-300">Total</p>
+            <p className="text-lg font-bold text-white">{formatCurrency(totalPrice)}</p>
+          </div>
+          <div className="text-right">
+            <p className="text-xs text-slate-300">Cuota</p>
+            <p className="text-lg font-bold text-blue-400">{formatCurrency(monthlyPayment)}</p>
+          </div>
+        </div>
+      </div>
       <div className="rounded-xl bg-slate-800 p-6 shadow-lg">
         <h1 className="mb-6 text-2xl font-bold text-white">Master Calculadora</h1>
         

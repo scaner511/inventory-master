@@ -1,3 +1,4 @@
+import { SkeletonRows } from '../components/ui/Skeleton.jsx'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import toast from 'react-hot-toast'
 import { createProduct, deleteAllProducts, deleteProduct, getProducts, getSettings, stockEntry, updateProduct } from '../api/index.js'
@@ -381,9 +382,7 @@ export default function Products() {
       </div>
 
       {loading ? (
-        <div className="flex justify-center py-16">
-          <div className="h-10 w-10 animate-spin rounded-full border-4 border-blue-500 border-t-transparent" />
-        </div>
+        <SkeletonRows rows={6} />
       ) : products.length === 0 ? (
         <EmptyState message="No hay productos. Agrega el primero con el botón +" />
       ) : filtered.length === 0 ? (

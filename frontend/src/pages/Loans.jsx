@@ -1,3 +1,4 @@
+import { SkeletonRows } from '../components/ui/Skeleton.jsx'
 import { useCallback, useEffect, useState } from 'react'
 import toast from 'react-hot-toast'
 import { createLoan, extendLoan, getLoans, getProducts, returnLoan, updateLoan } from '../api/index.js'
@@ -567,9 +568,7 @@ export default function Loans() {
       </div>
 
       {loading ? (
-        <div className="flex justify-center py-16">
-          <div className="h-10 w-10 animate-spin rounded-full border-4 border-violet-500 border-t-transparent" />
-        </div>
+        <SkeletonRows rows={5} />
       ) : loans.length === 0 ? (
         <EmptyState message="No hay préstamos con los filtros actuales" />
       ) : (

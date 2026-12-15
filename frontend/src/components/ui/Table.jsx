@@ -5,7 +5,7 @@ export default function Table({ columns, children }) {
         <thead>
           <tr className="border-b border-slate-800 bg-slate-800/50">
             {columns.map((col) => (
-              <th key={col.key} className={`px-4 py-3 text-xs font-semibold uppercase tracking-wide text-slate-400 ${col.align === 'center' ? 'text-center' : ''}`}>
+              <th key={col.key} className={`px-4 py-3 text-xs font-semibold uppercase tracking-wide text-slate-300 ${col.align === 'center' ? 'text-center' : ''}`}>
                 {col.label}
               </th>
             ))}
@@ -21,7 +21,7 @@ export function EmptyState({ message = 'Sin datos para mostrar' }) {
   return (
     <div className="py-14 text-center">
       <p className="text-4xl">🗂️</p>
-      <p className="mt-3 text-sm text-slate-400">{message}</p>
+      <p className="mt-3 text-sm text-slate-300">{message}</p>
     </div>
   )
 }
