@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 
 // Intro de entrada para la pantalla de login: aparece una vez por sesión.
 // Toca la pantalla o haz clic para saltarla.
-const SHOW_MS = 2600
+const SHOW_MS = 4600
 const FADE_MS = 600
 
 export default function IntroSplash({ onDone }) {

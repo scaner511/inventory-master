@@ -6,6 +6,17 @@
 
 {$API_DOMAIN} {
 	encode gzip
+
+	# Cabeceras de seguridad
+	header {
+		X-Frame-Options "DENY"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		# HSTS: el dominio ya es HTTPS vía Let's Encrypt
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+	}
+
 	reverse_proxy api:8000
 }
 

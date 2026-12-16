@@ -18,6 +18,7 @@ export default function Login() {
   const [remember, setRemember] = useState(Boolean(localStorage.getItem(REMEMBER_KEY)))
   const [showPass, setShowPass] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [loginError, setLoginError] = useState('')
 
   const [showRecovery, setShowRecovery] = useState(false)
   const [step, setStep] = useState(1)
@@ -45,14 +46,16 @@ export default function Login() {
   async function handleLogin(e) {
     e.preventDefault()
     if (!username || !password) return toast.error('Completa usuario y contraseña')
+    setLoginError('')
     setLoading(true)
     try {
       await login(username.trim(), password)
       if (remember) localStorage.setItem(REMEMBER_KEY, username.trim())
       else localStorage.removeItem(REMEMBER_KEY)
       navigate('/', { replace: true })
-    } catch {
-      /* error mostrado por el interceptor */
+    } catch (err) {
+      const detail = err?.response?.data?.detail
+      setLoginError(typeof detail === 'string' ? detail : 'Usuario o contraseña incorrectos')
     } finally {
       setLoading(false)
     }
@@ -96,13 +99,16 @@ export default function Login() {
 
   return (
     <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[#050a18] bg-gradient-to-br from-[#050a18] via-[#0b1220] to-[#111c33] p-4">
-      <style>{`@keyframes im-glow { 0%,100% { opacity: .35 } 50% { opacity: .75 } }`}</style>
+      <style>{`
+        @keyframes im-glow { 0%,100% { opacity: .35 } 50% { opacity: .75 } }
+        @keyframes im-rise { from { opacity: 0; transform: translateY(16px) } to { opacity: 1; transform: none } }
+      `}</style>
       <div
         className="pointer-events-none absolute left-1/2 top-1/3 h-[480px] w-[480px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-blue-600/20 blur-3xl"
         style={{ animation: 'im-glow 3s ease-in-out infinite' }}
       />
       {intro && <IntroSplash onDone={() => setIntro(false)} />}
-      <div className="relative w-full max-w-md">
+      <div className="relative w-full max-w-md" style={{ animation: 'im-rise .6s cubic-bezier(.2,.8,.2,1) .1s both' }}>
         <div className="mb-8 text-center">
           <img
             src="/favicon.png"
@@ -126,7 +132,7 @@ export default function Login() {
           <Field label="Usuario">
             <Input
               value={username}
-              onChange={(e) => setUsername(e.target.value)}
+              onChange={(e) => { setUsername(e.target.value); setLoginError('') }}
               placeholder="usuario"
               autoFocus
               autoComplete="username"
@@ -139,7 +145,7 @@ export default function Login() {
                 <Input
                   type={showPass ? 'text' : 'password'}
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => { setPassword(e.target.value); setLoginError('') }}
                   placeholder="contraseña"
                   autoComplete="current-password"
                   className="pr-12"
@@ -178,6 +184,12 @@ export default function Login() {
               ¿Olvidaste tu contraseña?
             </button>
           </div>
+
+          {loginError && (
+            <div className="mt-4 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2.5 text-sm text-red-300">
+              {loginError}
+            </div>
+          )}
 
           <Button type="submit" disabled={loading} className="mt-6 w-full py-3 text-base">
             {loading ? 'Ingresando...' : 'Iniciar Sesión'}
