@@ -994,6 +994,18 @@ def schedule_backup_job() -> None:
         max_instances=1,
         coalesce=True,
     )
+    # Alertas diarias (vencimientos del negocio + licencia por vencer):
+    # 12:00 UTC ≈ 8:00 AM hora República Dominicana.
+    scheduler.add_job(
+        _run_daily_alerts,
+        trigger="cron",
+        hour=12,
+        minute=0,
+        id="daily_alerts",
+        replace_existing=True,
+        max_instances=1,
+        coalesce=True,
+    )
     if not scheduler.running:
         scheduler.start()
 
@@ -1076,6 +1088,207 @@ def _run_appointment_reminders() -> None:
                 tdb.commit()
         except Exception as exc:  # no romper el scheduler por un cliente
             print(f"[AVISO] Recordatorios de '{tenant.name}' fallaron: {exc}")
+
+
+def _run_daily_alerts() -> None:
+    """Alertas diarias por cliente: vencimientos del negocio + licencia.
+
+    Crea notificaciones (campana) una sola vez al día por tipo de alerta.
+    Negocio: préstamos vencidos/por vencer, recepciones por vencer, citas de
+    mañana y ventas pendientes de aprobación. Licencia: recordatorio de pago
+    cuando quedan 7 días o menos (o ya venció), dirigido al usuario afectado.
+    """
+    from app.database import get_tenant_engine
+
+    today = date.today()
+    day_start = datetime(today.year, today.month, today.day)
+    in_3_days = today + timedelta(days=3)
+
+    db: Session = SessionLocal()
+    try:
+        tenants = [t for t in db.query(models.Tenant).all() if t.database_name and t.is_active]
+
+        # --- Licencia/suscripción (base de plataforma) ---
+        license_alerts: dict[int, list[tuple[int, str, str, str]]] = {}
+        users = (
+            db.query(models.User)
+            .filter(
+                models.User.is_active.is_(True),
+                models.User.subscription_expires_at.isnot(None),
+                models.User.subscription_expires_at <= today + timedelta(days=7),
+            )
+            .all()
+        )
+        for u in users:
+            if u.tenant_id is None:
+                continue
+            days_left = (u.subscription_expires_at - today).days
+            if days_left < 0:
+                kind = "LICENCIA_VENCIDA"
+                title = "Suscripción vencida"
+                body = (
+                    f"Tu suscripción venció hace {abs(days_left)} día(s). "
+                    "Regulariza el pago para recuperar el acceso."
+                )
+            elif days_left == 0:
+                kind = "LICENCIA_POR_VENCER"
+                title = "Suscripción vence hoy"
+                body = "Tu suscripción vence hoy. Realiza el pago para no perder acceso."
+            else:
+                kind = "LICENCIA_POR_VENCER"
+                title = f"Suscripción vence en {days_left} día(s)"
+                body = (
+                    f"Quedan {days_left} día(s) de suscripción. "
+                    "Realiza el pago para evitar la suspensión del servicio."
+                )
+            license_alerts.setdefault(u.tenant_id, []).append((u.id, kind, title, body))
+    finally:
+        db.close()
+
+    for tenant in tenants:
+        try:
+            engine = get_tenant_engine(tenant)
+            with Session(engine) as tdb:
+                alerts: list[tuple[str, str, str, int | None]] = []
+
+                # Préstamos vencidos y por vencer (3 días)
+                loans = (
+                    tdb.query(models.Loan)
+                    .filter(
+                        models.Loan.tenant_id == tenant.id,
+                        models.Loan.due_date <= in_3_days,
+                    )
+                    .all()
+                )
+                pending = [l for l in loans if not l.completed]
+                overdue = [l for l in pending if l.due_date < today]
+                due_soon = [l for l in pending if today <= l.due_date <= in_3_days]
+                if overdue:
+                    alerts.append((
+                        "ALERTA_PRESTAMOS_VENCIDOS",
+                        f"{len(overdue)} préstamo(s) vencido(s)",
+                        "Hay mercancía en préstamos con fecha límite pasada. Revisa el módulo de Préstamos.",
+                        None,
+                    ))
+                if due_soon:
+                    alerts.append((
+                        "ALERTA_PRESTAMOS_POR_VENCER",
+                        f"{len(due_soon)} préstamo(s) vencen en 3 días",
+                        "Revisa los préstamos próximos a vencer en el módulo de Préstamos.",
+                        None,
+                    ))
+
+                # Recepciones de mercancía vencidas / por vencer
+                storages = (
+                    tdb.query(models.TemporaryStorage)
+                    .filter(
+                        models.TemporaryStorage.tenant_id == tenant.id,
+                        models.TemporaryStorage.status.in_(["recibido", "almacenado"]),
+                        models.TemporaryStorage.deadline_date <= in_3_days,
+                    )
+                    .all()
+                )
+                st_overdue = [s for s in storages if s.deadline_date < today]
+                st_soon = [s for s in storages if today <= s.deadline_date <= in_3_days]
+                if st_overdue:
+                    alerts.append((
+                        "ALERTA_RECEPCIONES_VENCIDAS",
+                        f"{len(st_overdue)} recepción(es) vencida(s)",
+                        "Hay mercancía de terceros con fecha límite pasada. Revisa Recepción de Mercancía.",
+                        None,
+                    ))
+                if st_soon:
+                    alerts.append((
+                        "ALERTA_RECEPCIONES_POR_VENCER",
+                        f"{len(st_soon)} recepción(es) vencen en 3 días",
+                        "Revisa las recepciones próximas a vencer en Recepción de Mercancía.",
+                        None,
+                    ))
+
+                # Citas de mañana
+                tomorrow = today + timedelta(days=1)
+                appts_tomorrow = (
+                    tdb.query(models.Appointment)
+                    .filter(
+                        models.Appointment.tenant_id == tenant.id,
+                        models.Appointment.status.in_(["programada", "confirmada", "en_proceso"]),
+                        models.Appointment.start_at >= datetime.combine(tomorrow, datetime.min.time()),
+                        models.Appointment.start_at < datetime.combine(tomorrow + timedelta(days=1), datetime.min.time()),
+                    )
+                    .count()
+                )
+                if appts_tomorrow:
+                    alerts.append((
+                        "ALERTA_CITAS_MANANA",
+                        f"{appts_tomorrow} cita(s) mañana",
+                        "Tienes citas programadas para mañana en el calendario.",
+                        None,
+                    ))
+
+                # Ventas de la calculadora pendientes de aprobación
+                pending_sales = (
+                    tdb.query(models.VisitEvent)
+                    .filter(
+                        models.VisitEvent.tenant_id == tenant.id,
+                        models.VisitEvent.result == "compra",
+                        models.VisitEvent.approved.is_(False),
+                    )
+                    .count()
+                )
+                if pending_sales:
+                    alerts.append((
+                        "ALERTA_VENTAS_PENDIENTES",
+                        f"{pending_sales} venta(s) pendiente(s) de aprobación",
+                        "Hay compras registradas en la calculadora esperando aprobación en Reporte Mensual.",
+                        None,
+                    ))
+
+                # Inserta solo las alertas que aún no se enviaron hoy
+                for kind, title, body, uid in alerts:
+                    exists = (
+                        tdb.query(models.Notification.id)
+                        .filter(
+                            models.Notification.tenant_id == tenant.id,
+                            models.Notification.kind == kind,
+                            models.Notification.created_at >= day_start,
+                        )
+                        .first()
+                    )
+                    if exists:
+                        continue
+                    tdb.add(models.Notification(
+                        tenant_id=tenant.id,
+                        user_id=uid,
+                        kind=kind,
+                        title=title,
+                        body=body,
+                    ))
+
+                # Alertas de licencia dirigidas a cada usuario
+                for uid, kind, title, body in license_alerts.get(tenant.id, []):
+                    exists = (
+                        tdb.query(models.Notification.id)
+                        .filter(
+                            models.Notification.tenant_id == tenant.id,
+                            models.Notification.user_id == uid,
+                            models.Notification.kind == kind,
+                            models.Notification.created_at >= day_start,
+                        )
+                        .first()
+                    )
+                    if exists:
+                        continue
+                    tdb.add(models.Notification(
+                        tenant_id=tenant.id,
+                        user_id=uid,
+                        kind=kind,
+                        title=title,
+                        body=body,
+                    ))
+
+                tdb.commit()
+        except Exception as exc:  # no romper el scheduler por un cliente
+            print(f"[AVISO] Alertas diarias de '{tenant.name}' fallaron: {exc}")
 
 
 @asynccontextmanager
